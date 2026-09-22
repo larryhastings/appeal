@@ -4466,7 +4466,7 @@ def test_completion_more_corners():
     def run2(x):
         return x
     assert app3.complete(['--level'], '') == []
-    assert app3.complete([], '-') == ['--level', '-l']
+    assert app3.complete([], '-') == ['--help', '--level', '-h', '-l']
     assert app3.complete(['run2'], 'x') == []
     # a nested parent's own options and pending values
     app4 = Appeal(name='c5')
@@ -4563,16 +4563,16 @@ def test_completion_internals_direct():
         return x
     t = completion_table(build_plan(go))
     assert complete_command(t, ['a'], '') == []      # saturated
-    st = completion_set_table({'go': build_plan(go)}, None)
+    st = completion_set_table({'go': build_plan(go)}, ())
     assert complete_command_set(st, ['go'], 'x') == []
     assert complete_command_set(st, [], '-') == []
     def gtop(g1, *, trace=False):
         return g1
-    st2 = completion_set_table({'go': build_plan(go)}, build_plan(gtop))
+    st2 = completion_set_table({'go': build_plan(go)}, [build_plan(gtop)])
     assert complete_command_set(st2, ['op', 'go'], 'x') == []
     assert complete_command_set(st2, ['op', 'go', 'a'], '') == []
     # cycling: a saturated command's tail offers the next word
-    st3 = completion_set_table({'go': build_plan(go)}, None, repeat=True)
+    st3 = completion_set_table({'go': build_plan(go)}, (), repeat=True)
     assert complete_command_set(st3, ['go', 'a'], 'g') == ['go']
 
 
@@ -4651,13 +4651,13 @@ def test_completion_boundary_and_help():
         return (g1, g2)
     # the global's minimum met, next word names a command: the
     # boundary splits the scan there
-    st = completion_set_table({'go': build_plan(go)}, build_plan(gtop2))
+    st = completion_set_table({'go': build_plan(go)}, [build_plan(gtop2)])
     got = complete_command_set(st, ['op', 'go'], '-')
     assert '--level' in got, got
     # a set with no real `help` command doesn't complete `help` topics:
     # the synthesized help word is gone, default_mappings is the only
     # source of a help command now
-    st2 = completion_set_table({'go': build_plan(go)}, None)
+    st2 = completion_set_table({'go': build_plan(go)}, ())
     assert complete_command_set(st2, ['help', 'go'], '-') == []
     assert complete_command_set(st2, ['help', 'zzz'], 'x') == []
     assert complete_command_set(st2, ['help'], 'g') == []
@@ -7557,7 +7557,7 @@ def test_restriction_hidden_and_deprecated():
     assert '--old-flag (deprecated)' in page, page
     # completion never offers a hidden entry; the schema omits it
     assert app.complete([], '') == ['help', 'sync', 'sync-all']
-    assert app.complete([], '-') == ['--loud', '--verbose', '-v']
+    assert app.complete([], '-') == ['--help', '--loud', '--verbose', '-h', '-v']
     assert app.complete(['sync'], '-') == ['--help', '--old-flag', '-h']
     described = app.schema('appeal', '1.0')
     assert sorted(described['commands']) == ['help', 'sync', 'sync-all']

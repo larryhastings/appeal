@@ -148,11 +148,57 @@ def completion_table(plan):
     }
 
 
-def completion_set_table(commands, global_plan, repeat=False,
+def head_completion_table(plans):
+    """
+    The head's completion table: every era's, merged in order
+    (Larry, 2026-09-22: the head is one linear run, and the schema
+    and the help tables walk every era--so does completion, which
+    read the last precommand alone).  Options, values, and hidden
+    strings union (a string has one owner across the head);
+    operands concatenate, and verbatim positions shift by the
+    operands of the eras before; the first era with a *args takes
+    the rest of the line, so its repeat converter is the head's and
+    the eras after it contribute no positions; minimum sums, maximum
+    sums or is None once any era's is.
+    """
+    options, values, hidden, operands = {}, {}, set(), []
+    singles, run, repeat = set(), None, None
+    minimum, maximum = 0, 0
+    for plan in plans:
+        table = completion_table(plan)
+        options.update(table['options'])
+        values.update(table['values'])
+        hidden.update(table['hidden'])
+        if repeat is None:
+            offset = len(operands)
+            operands.extend(table['operands'])
+            here, there = table['verbatim']
+            singles.update(offset + i for i in here)
+            if there is not None:
+                run = offset + there
+            repeat = table['repeat']
+        minimum += table['minimum']
+        maximum = (None if maximum is None or table['maximum'] is None
+                   else maximum + table['maximum'])
+    return {
+        'options': options,
+        'help': (),
+        'values': values,
+        'operands': tuple(operands),
+        'verbatim': (frozenset(singles), run),
+        'hidden': frozenset(hidden),
+        'repeat': repeat,
+        'minimum': minimum,
+        'maximum': maximum,
+    }
+
+
+def completion_set_table(commands, head_plans, repeat=False,
                          sets=None):
     """
     The completion table for a multi-command program (see
-    complete_command_set for the shape).  repeat: the root
+    complete_command_set for the shape).  head_plans: the head's
+    eras' plans, in order (empty: no head).  repeat: the root
     set cycles.  sets, if given, maps a parent word to
     {'commands': {sub: Plan}, 'repeat': bool}--a nested set.
     """
@@ -174,11 +220,11 @@ def completion_set_table(commands, global_plan, repeat=False,
     table = {}
     for word, plan in commands.items():
         table[word] = entry_for(word, plan)
+    head = head_completion_table(head_plans) if head_plans else None
     return {
         'commands': table,
-        'global': dict(completion_table(global_plan), help=())
-                  if global_plan is not None else None,
-        'minimum': global_plan.minimum if global_plan is not None else 0,
+        'global': head,
+        'minimum': head['minimum'] if head is not None else 0,
         'repeat': repeat,
     }
 
@@ -193,16 +239,16 @@ def completions(plan, words, prefix=''):
     return complete_command(completion_table(plan), words, prefix)
 
 
-def completions_set(commands, global_plan, words, prefix='',
+def completions_set(commands, head_plans, words, prefix='',
                  repeat=False, sets=None):
     """
-    Completion for a multi-command program: the global command's
-    options and the command words before the command word; that
-    command's completions after it--and under cycling, the
-    resolution chain's words at each saturated boundary.
+    Completion for a multi-command program: the head's options and
+    the command words before the command word; that command's
+    completions after it--and under cycling, the resolution chain's
+    words at each saturated boundary.
     """
     return complete_command_set(
-        completion_set_table(commands, global_plan, repeat, sets),
+        completion_set_table(commands, head_plans, repeat, sets),
         words, prefix)
 
 

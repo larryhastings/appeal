@@ -665,7 +665,7 @@ def test_tron_shaped_program():
     # completion: hidden commands never offered; the verbatim run has
     # no opinion; a command's own options
     assert app.complete([], '') == ['db', 'deploy', 'help', 'run', 'status', 'sync-all', 'version']
-    assert app.complete([], '-') == ['--jobs', '--verbose', '-j', '-v']
+    assert app.complete([], '-') == ['--help', '--jobs', '--verbose', '--version', '-h', '-j', '-v']
     assert app.complete(['db'], '') == ['start', 'stop']
     assert app.complete(['deploy'], '-') == ['--dry-run', '--help', '--region', '-d', '-h', '-r']
     assert app.complete(['run', 'x'], '-') == []

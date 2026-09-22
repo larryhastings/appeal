@@ -3107,11 +3107,11 @@ def test_completion():
     # the minimum is fed
     def g(project, *, verbose=False):
         return None
-    got = completions_set(commands, build_plan(g), [], '--')
+    got = completions_set(commands, [build_plan(g)], [], '--')
     assert got == ['--verbose'], got
-    got = completions_set(commands, build_plan(g), [], '')
+    got = completions_set(commands, [build_plan(g)], [], '')
     assert got == [], got                             # minimum unmet
-    got = completions_set(commands, build_plan(g), ['proj'], '')
+    got = completions_set(commands, [build_plan(g)], ['proj'], '')
     assert got == ['deploy', 'run'], got
 
     # facade
@@ -8878,3 +8878,48 @@ def test_promotion_across_precommand_eras():
     def gamma(z): pass
     deep.command()(go)
     assert '<X> <Y> [-f|--flag] <Z>' in strip_styles(deep._head_usage_markup()), deep._head_usage_markup()
+
+
+def test_completion_walks_every_head_era():
+    # Larry, 2026-09-22: the head is one linear run for completion
+    # too--it read the last precommand alone.  Both eras' options
+    # complete at the head, an operand's completions come at its
+    # position across eras, a verbatim position shifts by the eras
+    # before it, and the first *args takes the rest.
+    import appeal as _appeal
+    from appeal import verbatim
+    def color(name: str): return name
+    color.completions = lambda prefix: ('red', 'green', 'blue')
+    app = _appeal.Appeal(name='pp', stylesheet=False)
+    @app.precommand()
+    def first(a, b=None, *, verbose=False): pass
+    @app.precommand()
+    def second(c: color, d=None, *, region=''): pass
+    @app.command()
+    def go(): pass
+    assert app.complete([], '-') == ['--help', '--region', '--verbose', '-h', '-r', '-v']
+    assert app.complete(['1', '2'], '') == ['blue', 'green', 'red']   # c's position
+    assert app.complete(['1', '2'], 'g') == ['green']
+    assert app.complete(['1', '2', 'red', 'x'], '') == ['go', 'help']  # the minimum met
+    from appeal.completion import head_completion_table
+    head = head_completion_table(app._head_plans())
+    assert head['minimum'] == 4 and head['maximum'] == 4 and head['repeat'] is None
+    # a verbatim operand in the second era: its position counts the
+    # first era's operands; an earlier *args ends the walk
+    raw = _appeal.Appeal(name='raw', stylesheet=False)
+    @raw.precommand()
+    def one(a, b=None): pass
+    @raw.precommand()
+    def two(word: verbatim, *rest: verbatim): pass
+    raw.command()(go)
+    head = head_completion_table(raw._head_plans())
+    assert head['verbatim'] == (frozenset({2}), 3) and head['repeat'] is verbatim
+    assert head['maximum'] is None and head['minimum'] == 3
+    eats = _appeal.Appeal(name='eats', stylesheet=False)
+    @eats.precommand()
+    def grab(*words): pass
+    @eats.precommand()
+    def never(x: color): pass
+    eats.command()(go)
+    head = head_completion_table(eats._head_plans())
+    assert head['repeat'] is str and head['operands'] == () and head['minimum'] == 1

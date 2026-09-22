@@ -2595,7 +2595,7 @@ class Appeal:
             }
         # the real help/version commands ride the table; no
         # legacy synthesis (banishment must banish)
-        return completions_set(self._visible_plans(), self.global_plan,
+        return completions_set(self._visible_plans(), self._head_plans(),
                                words, prefix,
                                repeat=self.repeat, sets=sets or None)
 
