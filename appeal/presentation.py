@@ -188,8 +188,8 @@ def markdown_export(prog, corpus, usage, format, command_pages=(),
         # a page's body: usage, summary, prose, then the tables one
         # level below the page's heading
         blocks.append(CodeBlock(f'usage: {strip_styles(usage)}', ''))
-        blocks.extend(corpus['summary'])
-        blocks.extend(corpus['documentation'])
+        blocks.extend(shift_headings(corpus['summary'], level - 1))
+        blocks.extend(shift_headings(corpus['documentation'], level - 1))
         for kind in ('arguments', 'options'):
             if corpus[kind]:
                 blocks.extend(rows_document(
@@ -203,8 +203,8 @@ def markdown_export(prog, corpus, usage, format, command_pages=(),
         page(sub_corpus, sub_usage, 3)
     for name, topic in topics:
         heading(2, f'{prog} help {name}')
-        blocks.extend(topic['summary'])
-        blocks.extend(topic['documentation'])
+        blocks.extend(shift_headings(topic['summary'], 2))
+        blocks.extend(shift_headings(topic['documentation'], 2))
 
     def spell(node):
         # a StyledText--a row's term, a resolved reference--is role
@@ -765,6 +765,40 @@ def _reword_heading(header, old, new):
     return '\n' + render_document(document, 'gfm') + '\n'
 
 
+def shift_headings(blocks, by):
+    """
+    The nesting rule (Larry, 2026-09-24): prose nested under a heading
+    of level N has every heading inside it shifted by N, so a
+    docstring's `# Notes` under `## tool copy` reads `### Notes`,
+    beside the page's own `### Arguments`.  Applied wherever a blob of
+    prose is placed under a heading--the help page (the level of the
+    template's section headings, less one), the man page, the
+    Markdown export, a converter's docstring under an option's row.
+    In place; a heading never goes past six.  Returns blocks.
+    """
+    from big.markdown import Heading
+    def walk(node):
+        # a heading is a block; blocks live in `blocks` lists (a
+        # definition's, a list item's, a quote's)--the only lists of
+        # blocks a node has
+        if isinstance(node, Heading):
+            node.level = min(node.level + by, 6)
+        for field in node._fields:
+            if field == 'blocks':
+                for item in getattr(node, field):
+                    walk(item)
+            elif field == 'definitions':        # a DefinitionEntry's
+                for definition in getattr(node, field):
+                    walk(definition)
+            elif field == 'entries' or field == 'items':
+                for item in getattr(node, field):
+                    walk(item)
+    if by:
+        for block in blocks:
+            walk(block)
+    return blocks
+
+
 def rows_document(rows, header, role=None, titles=None, level=2):
     """
     A table section as a big document: the template's header
@@ -791,7 +825,8 @@ def rows_document(rows, header, role=None, titles=None, level=2):
         for display, lines, nested in rows:
             if role is not None:
                 display = style(role, escape_styles(display))
-            blocks = list(lines)                # big's nodes, as merged
+            blocks = shift_headings(list(lines), level)   # big's nodes, as
+                                                # merged, nested under the row
             for kind, subrows in nested:
                 title = titles.get(kind, kind.capitalize())
                 blocks.extend(parse('#' * (level + 1) + ' ' + title).blocks)
@@ -881,6 +916,9 @@ def help_page_pieces(usage_units, corpus, templates, suppress=(),
             # the template's own heading dresses the nested ones too
             for text, level in _template_headings(header):
                 titles[name], levels[name] = text, level
+    # the page's nesting: the prose sits one level above the template's
+    # section headings (## Options: the prose is under a level-1 page)
+    page_level = min(levels.values(), default=2) - 1
     for name, header, indent in sections:
         if name in suppress:
             continue
@@ -896,7 +934,7 @@ def help_page_pieces(usage_units, corpus, templates, suppress=(),
             # the template's header is Markdown text; the prose is big's
             # nodes--append them to the parsed header, never re-parse
             document = parse(header)
-            document.blocks.extend(blocks)
+            document.blocks.extend(shift_headings(blocks, page_level))
             bake(document, name)
             continue
         if not corpus[name]:
@@ -1816,24 +1854,25 @@ def man_page(prog, corpus, usage, command_pages=None, version=None,
             text = text[4:]
         line(text)
 
-    def entries(pairs):
+    def entries(pairs, level):
         for display, lines, nested in pairs:
             line('.TP')
             line(f'.B {opt(display)}')
             if lines:
-                paragraphs(lines)
+                paragraphs(shift_headings(lines, level))
             for kind, subrows in nested:
                 # a converter's own block, indented under its row
                 line('.RS')
                 line(f'.B {kind.capitalize()}:')
-                entries(subrows)
+                entries(subrows, level + 1)
                 line('.RE')
 
     def rows(section, pairs):
+        # a .SH section is level 1: its rows' prose nests under it
         if not pairs:
             return
         line(f'.SH {section}')
-        entries(pairs)
+        entries(pairs, 1)
 
     source = f'{prog} {version}' if version else prog
     line(f'.TH {prog.upper()} 1 "" "{esc(source)}" ""')
@@ -1848,7 +1887,7 @@ def man_page(prog, corpus, usage, command_pages=None, version=None,
         line(f'.B {opt(sub_usage)}')
     if corpus['documentation']:
         line('.SH DESCRIPTION')
-        paragraphs(corpus['documentation'])
+        paragraphs(shift_headings(corpus['documentation'], 1))
     rows('ARGUMENTS', corpus['arguments'])
     rows('OPTIONS', corpus['options'])
     # full mode (Larry, 2026-09-22): an output either lists commands
@@ -1865,19 +1904,19 @@ def man_page(prog, corpus, usage, command_pages=None, version=None,
             for blocks in (sub_corpus['summary'], sub_corpus['documentation']):
                 if blocks:
                     line('.PP')
-                    paragraphs(blocks)
+                    paragraphs(shift_headings(blocks, 2))
             for label, pairs in (('Arguments:', sub_corpus['arguments']),
                                  ('Options:', sub_corpus['options'])):
                 if not pairs:
                     continue
                 line('.PP')
                 line(f'.B {label}')
-                entries(pairs)
+                entries(pairs, 2)       # under a .SS subsection
     if topics:
         line('.SH TOPICS')
         for name, page in topics:
             line(f'.SS "{esc(prog)} help {esc(name)}"')
             for blocks in (page['summary'], page['documentation']):
                 if blocks:
-                    paragraphs(blocks)
+                    paragraphs(shift_headings(blocks, 2))
     return '\n'.join(out) + '\n'

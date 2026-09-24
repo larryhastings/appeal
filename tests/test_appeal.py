@@ -1606,14 +1606,11 @@ def test_wrapped_heading_fuses():
     pieces = help_page_pieces(['x'], corpus, default_template,
                               suppress=('usage',))
     page = render_baked_help(pieces, margin=70, stylesheet=False)
+    # (level one under the page reads as level two--Larry, 2026-09-24)
     assert page == (
-        '======================================================='
-        '===============\n'
-        'Heading One which by the way is super duper long almost '
-        'excessively so\n'
+        "Heading One which by the way is super duper long almost excessively so\n"
         "and it's kind of pointless like this\n"
-        '======================================================='
-        '===============\n'), repr(page)
+        '----------------------------------------------------------------------\n'), repr(page)
 
 
 def test_heading_with_inline_formatting():
@@ -1629,9 +1626,10 @@ def test_heading_with_inline_formatting():
     pieces = help_page_pieces(['x'], corpus, default_template,
                               suppress=('usage',))
     page = render_baked_help(pieces, margin=40, stylesheet=False)
-    assert page == ('========================\n'
-                    'Heading with code inside\n'
-                    '========================\n'), repr(page)
+    # (a docstring's level one sits one under the page: the level-two
+    # rule--Larry, 2026-09-24)
+    assert page == ('Heading with code inside\n'
+                    '------------------------\n'), repr(page)
 
 
 def test_program_doc_four_tiers():
@@ -8492,7 +8490,9 @@ def test_help_topics():
     app.topic('short', 'Just a line.')
     man = app.documentation('troff')
     assert '.TP\n.B headed' not in man and '.TP\n.B short' not in man
-    assert '.SS "hg help headed"\n.SH Headed\n.PP\nBody.' in man, man
+    # (the topic's level one shifts to three under the .SS; big's troff
+    # writer spells any level past one as .SS--man has no deeper macro)
+    assert '.SS "hg help headed"\n.SS Headed\n.PP\nBody.' in man, man
     assert man.rstrip().endswith('.SS "hg help short"\nJust a line.'), man
     assert 'headed' in run(app, 'help') and 'Body.' in run(app, 'help', 'headed')
     del app.root._topics['headed'], app.root._topics['short']
@@ -8953,3 +8953,72 @@ def test_completion_walks_every_head_era():
     eats.command()(go)
     head = head_completion_table(eats._head_plans())
     assert head['repeat'] is str and head['operands'] == () and head['minimum'] == 1
+
+
+def test_headings_shift_by_nesting():
+    # Larry, 2026-09-24: prose nested under a heading of level N has
+    # every heading inside it shifted by N--the same rule on the help
+    # page, the man page, and the Markdown export, and one deeper for
+    # a converter's docstring under an option's row.
+    import appeal as _appeal
+    import contextlib, io
+    app = _appeal.Appeal(name='tool', stylesheet=False,
+                         doc='Manages things.\n\n# Program Notes\n\nTop-level notes.')
+    def stamp(*, zone='utc'):
+        """
+        A stamp.
+
+        # Zones
+
+        Any zone.
+
+        # Options
+        zone
+        : The zone.
+        """
+    @app.command()
+    def copy(src, *, when: stamp = None):
+        """
+        Copy.
+
+        # Important Notes
+
+        Watch out.
+
+        ## Details
+
+        Fine print.
+        """
+    def run(*words):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                app.main(list(words))
+            except SystemExit:
+                pass
+        return out.getvalue()
+    # the help page: level one becomes two (ruled with dashes, never
+    # the level-one double rule), beside the template's Options
+    overview = run('help')
+    assert 'Program Notes\n-------------\n' in overview and '=====' not in overview, overview
+    page = run('help', 'copy')
+    assert 'Important Notes\n---------------\n' in page and 'Details\n-------\n' in page
+    assert '=====' not in page
+    assert '-w|--when  A stamp.' in page and '           Zones\n           -----' in page, page
+    # the export: +1 under the program, +2 under a command, +3 under a row
+    gh = app.documentation('gfm')
+    assert '## Program Notes' in gh and '### Important Notes' in gh and '#### Details' in gh, gh
+    assert '#### Zones' in gh and '#### Options' in gh
+    assert '\n# Program Notes' not in gh and '\n# Important Notes' not in gh
+    # the man page: DESCRIPTION is a section, so the program's level
+    # one becomes a subsection; a command's prose shifts by two
+    man = app.documentation('troff')
+    assert '.SH DESCRIPTION\n.SS Program Notes\n.PP\nTop\\-level notes.' in man, man
+    assert '.SH Important Notes' not in man and '.SH Zones' not in man
+    # a heading never goes past six
+    from appeal.presentation import shift_headings
+    from big.markdown import parse
+    deep = shift_headings(parse('###### Six').blocks, 3)
+    assert deep[0].level == 6
+    # a shift of nothing (a template whose sections are level one)
+    assert shift_headings(parse('# One').blocks, 0)[0].level == 1

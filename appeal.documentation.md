@@ -89,7 +89,16 @@ The rules, all of them:
   prose: Appeal leaves it in the documentation and says nothing.
 * Your OTHER headings are yours: anything not named
   Options/Arguments/Commands stays in the documentation and
-  renders as part of it.
+  renders as part of it.  Their LEVEL is relative: a docstring is
+  a blob of prose nested under a heading, and every heading in it
+  shifts by the level of the heading it sits under (Larry,
+  2026-09-24).  On the help page, with the stock template's `##
+  Options`, your `# Notes` becomes a level-two heading beside
+  Options; in the Markdown export, under `## tool copy`, it becomes
+  `### Notes` beside `### Arguments`; a converter's docstring shown
+  under an option's row shifts one deeper still.  Write your
+  headings from level one and they land where they belong in every
+  output.
 * The details may nest a definition list of their own: indent it
   to the details' column (the column after `: `), colon and all.
 * Entries are validated against your program's grammar, at build
