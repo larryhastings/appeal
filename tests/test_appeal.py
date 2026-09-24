@@ -9022,3 +9022,28 @@ def test_headings_shift_by_nesting():
     assert deep[0].level == 6
     # a shift of nothing (a template whose sections are level one)
     assert shift_headings(parse('# One').blocks, 0)[0].level == 1
+
+
+def test_nothing_to_type_prints_nothing():
+    # Larry, 2026-09-24: a slot with nothing to type prints nothing.
+    # A converter that takes no operands has only its options, each
+    # bracketed as it is optional--no group brackets around them, and
+    # none around nothing; the same in a table's operand markup.
+    import appeal as _appeal
+    from big.stylesheet import strip_styles
+    class Stamp:
+        def __init__(self, *, zone='utc'): self.zone = zone
+    class Bare:
+        def __init__(self): pass
+    app = _appeal.Appeal(name='tool', stylesheet=False)
+    @app.command()
+    def go(a, b='', c: Stamp = None, d='', e: Bare = None, *, when: Stamp = None): pass
+    @app.command()
+    def must(a, c: Stamp, e: Bare): pass
+    assert strip_styles(app.command('go')._head_usage_markup()) == \
+        'tool go [-h|--help] [-w|--when [-z|--zone <ZONE>]] <A> [<B>] [--zone <ZONE>] [<D>]'   # -z: --when's took it
+    assert strip_styles(app.command('must')._head_usage_markup()) == \
+        'tool must [-h|--help] <A> [-z|--zone <ZONE>]'
+    from appeal.presentation import _operand_markup
+    assert strip_styles(_operand_markup(app.command('must').plan)) == '<A>'
+    assert '[]' not in strip_styles(_operand_markup(app.command('go').plan))

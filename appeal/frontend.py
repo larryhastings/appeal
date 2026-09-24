@@ -1101,6 +1101,13 @@ class Plan:
             # slot) wins through the whole chain: the OUTERMOST name
             units = body_units(child, rename=(rename if rename is not None
                                               else transparent_name(slot)))
+            if not child.count_terminals():
+                # a slot with nothing to type prints nothing (Larry,
+                # 2026-09-24): a converter that takes no operands has
+                # only its options, each already bracketed as it is
+                # optional--no group brackets around them, and none
+                # around nothing
+                return units
             if slot.repeat:
                 return [f'[{" ".join(units)}]...']
             if slot.required:

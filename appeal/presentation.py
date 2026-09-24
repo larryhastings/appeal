@@ -1778,6 +1778,8 @@ def _operand_markup(plan, decoration=None, rename=None):
                     else style('oparg', decorate_argument(s.usage_name, decoration)))
         else:
             text = _operand_markup(s.child, decoration)
+            if not text:
+                continue        # nothing to type: nothing shown (Larry, 2026-09-24)
         if s.repeat:
             text = f'[{text}]...'
         elif not s.required:
