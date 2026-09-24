@@ -1277,8 +1277,11 @@ class Plan:
         valid_counts, unbounded_from--by SIMULATING the fill rule on
         counts, so the set can't disagree with the engine (the retired
         completable-distribution fold was a superset: it called two
-        operands valid for f(a='A', p: pair='P'), which fill a and
-        starve pair; ruled exact 2026-09-07, Larry confirmed 2026-09-18).
+        operands valid for f(a='A', p: pair='P')--and the engine once
+        obliged, filling pair from the right and skipping a.  Larry's
+        ruling, 2026-09-07, over my objection: always strictly left to
+        right, so two starves pair; exact counts followed.  Confirmed
+        again 2026-09-18 and 2026-09-24.)
         Trailing operands are
         pocketed from the end of the stream first, shifting everything
         by the tree's trailing count.
