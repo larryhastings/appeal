@@ -193,39 +193,32 @@ def head_completion_table(plans):
     }
 
 
-def completion_set_table(commands, head_plans, repeat=False,
-                         sets=None):
+def completion_set_table(node):
     """
     The completion table for a multi-command program (see
-    complete_command_set for the shape).  head_plans: the head's
-    eras' plans, in order (empty: no head).  repeat: the root
-    set cycles.  sets, if given, maps a parent word to
-    {'commands': {sub: Plan}, 'repeat': bool}--a nested set.
+    complete_command_set for the shape), read off the command tree
+    from `node` down (Larry, 2026-09-24: one tree--no flat copy of
+    the sets): every visible command's table, a set's entry nesting
+    its own; the head's eras merged; whether the root cycles.
     """
-    sets = sets or {}
-
-    def entry_for(word, plan):
-        # recursive: sets is flat (every parent, any depth), so a
-        # child that is itself a parent nests its own entry
-        spec = sets.get(word)
-        if spec is None:
-            return completion_table(plan)
+    def entry_for(child):
+        table = completion_table(child.plan)
+        if not child._has_commands:
+            return table
         return {
-            'parent': completion_table(plan),
-            'commands': {sub: entry_for(sub, p)
-                         for sub, p in spec['commands'].items()},
-            'repeat': spec.get('repeat', False),
+            'parent': table,
+            'commands': {word: entry_for(child._children[word])
+                         for word in child._visible_table()},
+            'repeat': child._node_repeat,
         }
-
-    table = {}
-    for word, plan in commands.items():
-        table[word] = entry_for(word, plan)
+    head_plans = node._head_plans()
     head = head_completion_table(head_plans) if head_plans else None
     return {
-        'commands': table,
+        'commands': {word: entry_for(node._children[word])
+                     for word in node._visible_table()},
         'global': head,
         'minimum': head['minimum'] if head is not None else 0,
-        'repeat': repeat,
+        'repeat': node.repeat,
     }
 
 
@@ -239,17 +232,14 @@ def completions(plan, words, prefix=''):
     return complete_command(completion_table(plan), words, prefix)
 
 
-def completions_set(commands, head_plans, words, prefix='',
-                 repeat=False, sets=None):
+def completions_set(node, words, prefix=''):
     """
-    Completion for a multi-command program: the head's options and
-    the command words before the command word; that command's
-    completions after it--and under cycling, the resolution chain's
-    words at each saturated boundary.
+    Completion for a multi-command program, from its root node: the
+    head's options and the command words before the command word;
+    that command's completions after it--and under cycling, the
+    resolution chain's words at each saturated boundary.
     """
-    return complete_command_set(
-        completion_set_table(commands, head_plans, repeat, sets),
-        words, prefix)
+    return complete_command_set(completion_set_table(node), words, prefix)
 
 
 def _completion_scan(options, words, maximum=None, boundary=None,

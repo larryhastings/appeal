@@ -1878,7 +1878,7 @@ def test_optional_oparg_by_converter():
           : How many.
         """
         return jobs
-    assert strip_styles(app2.plan.usage()) == 'make2 [-j|--jobs [<JOBS>]]'
+    assert strip_styles(app2.plan.usage()) == 'make [-j|--jobs [<JOBS>]]'
     from appeal.presentation import merge_docs
     (row,) = merge_docs(app2.plan)['options']
     assert strip_styles(row[0]) == '-j|--jobs [<JOBS>]', row[0]
@@ -1889,7 +1889,7 @@ def test_optional_oparg_by_converter():
     app3 = _appeal.Appeal('make', default_mappings=None)
     app3.argument('jobs', usage='workers')(make2)
     app3.precommand()(make2)
-    assert strip_styles(app3.plan.usage()) == 'make2 [-j|--jobs [<WORKERS>]]'
+    assert strip_styles(app3.plan.usage()) == 'make [-j|--jobs [<WORKERS>]]'
 
 
 def test_command_listings_are_definition_order():
@@ -3121,27 +3121,34 @@ def test_completion():
         return None
     def deploy(target):
         return None
-    # a hand-built table has only its real commands; `help` is a real
-    # command only where default_mappings registers one (not here)
-    commands = {'run': build_plan(run), 'deploy': build_plan(deploy)}
-    got = completions_set(commands, None, [], '')
+    # a headless program has only its real commands; `help` is a real
+    # command only where default_mappings registers one (not here),
+    # and a command's help era comes with it
+    headless = appeal.Appeal(name='h', default_mappings=None)
+    headless.command()(run)
+    headless.command()(deploy)
+    got = completions_set(headless, [], '')
     assert got == ['deploy', 'run'], got
-    got = completions_set(commands, None, [], 'de')
+    got = completions_set(headless, [], 'de')
     assert got == ['deploy'], got
-    got = completions_set(commands, None, ['help'], '')
+    got = completions_set(headless, ['help'], '')
     assert got == [], got            # no real help command to pick topics
-    # after the command word: that command's options
-    got = completions_set(commands, None, ['run'], '--')
-    assert '--help' in got, got
+    # after the command word: that command's options (none: no help era)
+    got = completions_set(headless, ['run'], '--')
+    assert got == [], got
     # with a global command: its options first, command words once
     # the minimum is fed
     def g(project, *, verbose=False):
         return None
-    got = completions_set(commands, [build_plan(g)], [], '--')
+    headed = appeal.Appeal(name='h', default_mappings=None)
+    headed.precommand()(g)
+    headed.command()(run)
+    headed.command()(deploy)
+    got = completions_set(headed, [], '--')
     assert got == ['--verbose'], got
-    got = completions_set(commands, [build_plan(g)], [], '')
+    got = completions_set(headed, [], '')
     assert got == [], got                             # minimum unmet
-    got = completions_set(commands, [build_plan(g)], ['proj'], '')
+    got = completions_set(headed, ['proj'], '')
     assert got == ['deploy', 'run'], got
 
     # facade
@@ -3381,7 +3388,8 @@ def test_app_parameter_renames():
     usage = strip_styles(app.plan.usage())
     # renames ride the one argument_decoration transform now (ruled
     # 2026-08-24, uniform): COUNT/PORT decorate like any operand
-    assert usage == 'serve [-t|--times <COUNT>] <HOST> [<PORT>]', usage
+    # (a plan spells the program's own name now that it knows its node)
+    assert usage == f'{app._prog()} [-t|--times <COUNT>] <HOST> [<PORT>]', usage
     result, text = run_both_stdout(serve, ['--help'],
                                    decorations=app._decorations)
     assert '[-t|--times <COUNT>]' in text
@@ -6485,42 +6493,39 @@ def test_two_classes_same_method_name():
         @gamma_app.command('x')
         def two(self):
             pass
-    (word_fn,) = [fn for w, fn in dup._subs['gamma'] if w == 'x']
+    word_fn = dup.command('gamma')._children['x']._command_callable()
     assert word_fn.__name__ == 'two', word_fn
-    # ...and two nested parents sharing a word (restrictive now;
-    # path-addressed sets can relax it later)
-    try:
-        bad2 = Appeal(name='p')
-        left, right = bad2.command('left'), bad2.command('right')
-        left_db, right_db = left.command('db'), right.command('db')
-        @left
-        class Left:
+    # ...and two nested parents sharing a word: the tree is
+    # path-addressed (Larry, 2026-09-24: one tree, no flat copy of
+    # the sets), so `left db` and `right db` are simply two sets
+    bad2 = Appeal(name='p')
+    left, right = bad2.command('left'), bad2.command('right')
+    left_db, right_db = left.command('db'), right.command('db')
+    @left
+    class Left:
+        def __init__(self):
+            pass
+        @left_db
+        class DbL:
             def __init__(self):
                 pass
-            @left_db
-            class DbL:
-                def __init__(self):
-                    pass
-                @left_db.command()
-                def wipe(self):
-                    pass
-        @right
-        class Right:
+            @left_db.command()
+            def wipe(self):
+                pass
+    @right
+    class Right:
+        def __init__(self):
+            pass
+        @right_db
+        class DbR:
             def __init__(self):
                 pass
-            @right_db
-            class DbR:
-                def __init__(self):
-                    pass
-                @right_db.command()
-                def nuke(self):
-                    pass
-        # registration is lazy; the flat-view refusal fires at
-        # first compile-side use
-        bad2._subs
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError as e:
-        assert "nested command sets named 'db'" in str(e)
+            @right_db.command()
+            def nuke(self):
+                pass
+    assert [w for w, _ in bad2._iter_set_nodes()].count('db') == 2
+    assert bad2.complete(['left', 'db'], '') == ['wipe']
+    assert bad2.complete(['right', 'db'], '') == ['nuke']
 
 
 def test_app_class_compat_layer():
@@ -7368,7 +7373,7 @@ def test_subcommand():
     @db_command.command('add').command('audit-log')
     def audit():
         pass
-    assert ('audit-log', audit) in app._subs['add']
+    assert db_command.command('add')._children['audit-log']._command_callable() is audit
     # the manual spelling, no decorator syntax
     def my_lucky_day():
         ran.append('lucky')
@@ -7431,7 +7436,7 @@ def test_subcommand_same_world():
     @ok.command('parent').command()
     def below():                    # plain BELOW a method: fine
         pass
-    ok._subs                        # resolves without complaint
+    list(ok._iter_set_nodes())      # resolves without complaint
 
     # (b): a method directly under its class's own mount
     ok2 = _appeal.Appeal(name='ok2')
@@ -7443,7 +7448,7 @@ def test_subcommand_same_world():
         @db2.command()
         def wipe(self):
             pass
-    ok2._subs
+    list(ok2._iter_set_nodes())
 
     # refused: a method under a PLAIN FUNCTION
     bad = _appeal.Appeal(name='bad')
@@ -7458,7 +7463,7 @@ def test_subcommand_same_world():
         def foo(self):
             pass
     try:
-        bad._subs
+        bad._table()                # finalize: the ownership pass refuses
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert 'same-world' in str(e)
@@ -7497,7 +7502,7 @@ def test_subcommand_same_world():
         def chained(self):
             pass
     try:
-        bad2._subs
+        bad2._table()               # finalize: the ownership pass refuses
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert 'same-world' in str(e)

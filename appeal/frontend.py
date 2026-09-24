@@ -926,7 +926,7 @@ class Plan:
                  'minimum', 'maximum', 'valid_counts', 'unbounded_from',
                  'gated', 'certain', 'var_keyword',
                  'tree_trailing', 'scoped_keys', 'auto_help',
-                 'sibling_parents', 'sibling_keys', 'pre_plan', 'argv0',
+                 'sibling_parents', 'sibling_keys', 'pre_plan', 'node',
                  'decoration', 'doc_overrides', 'doc_overlaid', 'compiled',
                  'share', 'immediate')
 
@@ -978,12 +978,13 @@ class Plan:
         # --version, ...), attached to the global-era plan at
         # compile when default_mappings mapped anything to it.
         self.pre_plan = None
-        # the string the program was invoked as, stamped on
-        # COMMAND plans at build so the usage line reads
-        # `usage: prog go ...` (0.6.4's shape, ruled 2026-07-19; Larry
-        # confirmed 2026-09-18)--pasteable into a shell.  Named argv0
-        # (ruled 2026-08-04).
-        self.argv0 = None
+        # the command-tree node this plan belongs to (Larry,
+        # 2026-09-24: one tree--a command's or era's plan hangs off the
+        # node that built it, and reads its place in the program from
+        # there: the program's name, the words down to it, its
+        # subcommands).  None on a converter's plan, or one built
+        # standalone.
+        self.node = None
         self.callable = callable
         self.name = name
         self.slots = slots
@@ -1028,13 +1029,16 @@ class Plan:
         The usage line as its unbreakable UNITS, read straight off the
         tree (Larry, 2026-09-10: the plan hands the renderer the
         structure it has, never a string to re-scan): the program span
-        (the plan's argv0 and command word, else the plan's name), then
-        the body's units.  Wrapping never breaks inside a unit.
+        --the program's name and the command words down to this plan's
+        node, `tool db start` (0.6.4's pasteable shape, ruled
+        2026-07-19; Larry confirmed 2026-09-18), or the plan's name when
+        it has no node--then the body's units.
         """
         from big.stylesheet import style, escape_styles
-        if self.argv0:
-            head = (style('program', escape_styles(self.argv0)) + ' '
-                    + style('command', escape_styles(self.name)))
+        if self.node is not None:
+            head = ' '.join([style('program', escape_styles(self.node.root._prog()))]
+                            + [style('command', escape_styles(word))
+                               for word in self.node._words()])
         else:
             head = style('program', escape_styles(self.name))
         return [head] + self.usage_body_units()

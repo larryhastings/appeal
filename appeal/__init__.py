@@ -1366,8 +1366,9 @@ class Processor:
         command = self.app._table().get(word)
         if command is not None:
             return command
-        matches = {id(fn): fn for subs in self.app._subs.values()
-                   for name, fn in subs if name == word}
+        matches = {id(fn): fn for name, node in self.app._iter_nodes()
+                   for fn in (node._command_callable(),)
+                   if name == word and fn is not None and node.parent is not self.app}
         if len(matches) == 1:
             (fn,) = matches.values()
             return fn
@@ -2121,37 +2122,6 @@ class Appeal:
         # the pointer at the command list)
         raise UsageError("no command specified")
 
-    @property
-    def _subs(self):
-        """
-        Flat: parent word -> [(word, callable)] for every nested
-        set at any depth.  Flatness means parent words must be
-        unique tree-wide (restrictive; path-addressed sets can
-        relax it later).
-        """
-        self.root._finalize()   # drain the subcommand ledger
-        out = {}
-        for word, node in self._iter_set_nodes():
-            if word in out:
-                raise AppealConfigurationError(
-                    f"two nested command sets named {_r(word)}")
-            out[word] = [(w, c._command_callable())
-                         for w, c in node._children.items()
-                         if c._command_callable() is not None]
-        return out
-
-    @property
-    def _sub_repeat(self):
-        return {word: True for word, node in self._iter_set_nodes()
-                if node._node_repeat}
-
-    @property
-    def _sub_defaults(self):
-        "Parent word -> its set's default command, where set."
-        return {word: node._node_default
-                for word, node in self._iter_set_nodes()
-                if node._node_default is not None}
-
     @staticmethod
     def _command_word(name, callable=None):
         """
@@ -2587,26 +2557,9 @@ class Appeal:
         the shell's business).
         """
         from .completion import completions, completions_set
-        table = self._table()
-        if not table:
+        if not self._table():
             return completions(self.plan, words, prefix)
-        sets = {}
-        nodes = dict(self._iter_set_nodes())    # _subs refused a repeated word
-        for parent, entries in self._subs.items():
-            children = nodes[parent]._children
-            sets[parent] = {
-                'commands': {
-                    name: self._build(fn, name=name,
-                                method_of=self._method_owner.get(id(fn)))
-                    for name, fn in entries
-                    if children[name]._node_restriction != 'hidden'},
-                'repeat': self._sub_repeat.get(parent, False),
-            }
-        # the real help/version commands ride the table; no
-        # legacy synthesis (banishment must banish)
-        return completions_set(self._visible_plans(), self._head_plans(),
-                               words, prefix,
-                               repeat=self.repeat, sets=sets or None)
+        return completions_set(self, words, prefix)
 
     def _overview_text(self, file, suppress=frozenset()):
         """
@@ -2812,8 +2765,7 @@ class Appeal:
                     f"{', '.join(map(repr, _APPEAL_VERSIONS))}")
             if not table:
                 return describe(self.plan)
-            return describe_set(self._visible_plans(), self.global_plan,
-                                self._prog(), head_plans=self._head_plans())
+            return describe_set(self)
         if format == 'mcp':
             if version not in _MCP_VERSIONS:
                 raise AppealConfigurationError(
@@ -2991,7 +2943,7 @@ class Appeal:
             if owner is None:
                 _refuse_orphan_method(callable)
             plan = self._build(callable, name=word, method_of=owner)
-            plan.argv0 = self.root._prog()
+            plan.node = node
             plan.share = FORWARDS if node._node_share else False
             if node._has_commands and not node._default_valid:
                 # a required subcommand follows the command's operands
@@ -3008,6 +2960,7 @@ class Appeal:
             if owner is None:                   # a self-method no class
                 _refuse_orphan_method(self._default)   # claimed: refuse
             plan = self._build(self._default, method_of=owner)
+            plan.node = self
             n = len(self._words())
             if plan.minimum > n or (plan.maximum is not None
                                     and plan.maximum < n):
@@ -3290,7 +3243,9 @@ class Appeal:
                                              annotation=annotation,
                                              default=default)
         app.root._precommand_flags[id(precommand)] = (PRECOMMAND, True)
-        return self._build(precommand, name=self.root._prog())
+        plan = self._build(precommand, name=self.root._prog())
+        plan.node = self
+        return plan
 
     @property
     def global_plan(self):
@@ -3305,6 +3260,7 @@ class Appeal:
                 plan = self.parent._plan_for_node(self, self.name)
             elif self._global is not None:
                 plan = self._build(self._global)
+                plan.node = self
                 plan.pre_plan = pre
             elif pre is not None:
                 # no global command: the precommand IS the global
@@ -3339,7 +3295,9 @@ class Appeal:
             owner = self._method_owner.get(id(era))
             if owner is None:                       # a self-method no class
                 _refuse_orphan_method(era)          # claimed: refuse by name
-            plans.append(self._build(era, method_of=owner))
+            plan = self._build(era, method_of=owner)
+            plan.node = self
+            plans.append(plan)
         flags = self.root._precommand_flags
         for plan in plans:
             plan.share, plan.immediate = flags.get(
@@ -3577,6 +3535,7 @@ class Appeal:
             help.__qualname__ = f'help({" ".join(path)})'
             root._decorations.add_option(help, 'help', strings)
             plan = self._build(help, name=self._prog())
+            plan.node = self
             plan.share, plan.immediate = FORWARDS, True
             plan = self._plans.setdefault('help', plan)
         return plan
@@ -3966,7 +3925,7 @@ class Appeal:
         from .presentation import summary
         from .schema import mcp_input_schema
         table = self._table()
-        if self._subs:
+        if any(True for _ in self._iter_set_nodes()):
             raise AppealConfigurationError(
                 "nested subcommands aren't in mcp(); give the "
                 "command a flat name instead (name='db add')")

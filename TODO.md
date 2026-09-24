@@ -14,8 +14,3 @@ Agreed work, not yet built.  Larry's rulings; one entry per item.
   word was typed right after `db migrate`.  The suggestion should
   draw on both sets: the one the word was popped from and the one
   that caught it.
-* **A subcommand's `plan.usage()` drops its parent words** (found
-  2026-09-18, rulings walk): `tool start [<PORT>]` for `tool db
-  start`.  Help pages build the line from the node and are right;
-  the MCP schema's `usage` field uses `plan.usage()` and is wrong
-  for subcommands.

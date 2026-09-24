@@ -155,26 +155,42 @@ def describe(callable):
     return _plan_schema(plan)
 
 
-def describe_set(commands, global_plan=None, prog=None, head_plans=()):
+def describe_set(node):
     """
-    The schema of a multi-command program.  Its 'global' entry is the
-    HEAD: named and summarized by global_plan (the program's own
-    precommand), its operands, options, and counts those of every
-    head era in order (Larry, 2026-09-22: the head is one linear run,
-    so the schema describes all of it--Appeal's -h and --version, and
-    every precommand's parameters, not the last one's alone).
+    The schema of a multi-command program, read off the command tree
+    from `node` down (Larry, 2026-09-24: one tree).  'commands' maps
+    each visible word to its command's schema--its usage the line the
+    help page shows (the help era and the placeholder included), a
+    set's entry nesting its own 'commands'.  'global' is the HEAD:
+    named and summarized by the program's own precommand, its
+    operands, options, and counts those of every head era in order
+    (the head is one linear run, so the schema describes all of it--
+    Appeal's -h and --version, and every precommand's parameters).
+    Absent when there is no head at all.
     """
+    from big.stylesheet import strip_styles
+
+    def command_entry(child):
+        entry = _plan_schema(child.plan)
+        entry['usage'] = strip_styles(' '.join(child._head_usage_units()))
+        if child._has_commands:
+            entry['commands'] = {word: command_entry(child._children[word])
+                                 for word in child._visible_table()}
+        return entry
+
     entry = {
-        'name': prog or 'program',
-        'commands': {word: _plan_schema(plan)
-                     for word, plan in commands.items()},
+        'name': node._prog(),
+        'commands': {word: command_entry(node._children[word])
+                     for word in node._visible_table()},
     }
-    if global_plan is not None:
-        head = _plan_schema(global_plan)
-        parts = [_plan_schema(p) for p in (head_plans or (global_plan,))]
+    head_plans = node._head_plans()
+    if head_plans:
+        head = _plan_schema(node.global_plan)
+        parts = [_plan_schema(p) for p in head_plans]
+        head['usage'] = strip_styles(' '.join(node._head_usage_units()))
         head['operands'] = [o for part in parts for o in part['operands']]
         head['options'] = [o for part in parts for o in part['options']]
-        head['operand_counts'] = _head_counts(head_plans or (global_plan,))
+        head['operand_counts'] = _head_counts(head_plans)
         entry['global'] = head
     return entry
 

@@ -3385,7 +3385,9 @@ def test_schema_more_shapes():
     def pick(*choices: appeal.validate('a', 'b')):
         return choices
     from appeal.schema import describe_set
-    entry = describe_set({'pick': app.command('pick').plan}, None, 'cc')
+    bare = Appeal(name='cc', default_mappings=None)
+    bare.command()(pick)
+    entry = describe_set(bare)
     assert 'commands' in entry and 'global' not in entry
     # ...and a *args operand through a recipe converter (validate:
     # a terminal whose name is no JSON type): an array, untyped items
@@ -4565,16 +4567,23 @@ def test_completion_internals_direct():
         return x
     t = completion_table(build_plan(go))
     assert complete_command(t, ['a'], '') == []      # saturated
-    st = completion_set_table({'go': build_plan(go)}, ())
+    # (the set tables are read off a program's tree: these have no head)
+    def program(*, repeat=False, precommand=None):
+        app = Appeal(name='p', default_mappings=None, repeat=repeat)
+        if precommand is not None:
+            app.precommand()(precommand)
+        app.command()(go)
+        return app
+    st = completion_set_table(program())
     assert complete_command_set(st, ['go'], 'x') == []
     assert complete_command_set(st, [], '-') == []
     def gtop(g1, *, trace=False):
         return g1
-    st2 = completion_set_table({'go': build_plan(go)}, [build_plan(gtop)])
+    st2 = completion_set_table(program(precommand=gtop))
     assert complete_command_set(st2, ['op', 'go'], 'x') == []
     assert complete_command_set(st2, ['op', 'go', 'a'], '') == []
     # cycling: a saturated command's tail offers the next word
-    st3 = completion_set_table({'go': build_plan(go)}, (), repeat=True)
+    st3 = completion_set_table(program(repeat=True))
     assert complete_command_set(st3, ['go', 'a'], 'g') == ['go']
 
 
@@ -4653,13 +4662,19 @@ def test_completion_boundary_and_help():
         return (g1, g2)
     # the global's minimum met, next word names a command: the
     # boundary splits the scan there
-    st = completion_set_table({'go': build_plan(go)}, [build_plan(gtop2)])
+    with_head = Appeal(name='p', default_mappings=None)
+    with_head.precommand()(gtop2)
+    with_head.command()(go)
+    with_head.default()(lambda: None)   # a valid default: g2 isn't promoted
+    st = completion_set_table(with_head)
     got = complete_command_set(st, ['op', 'go'], '-')
     assert '--level' in got, got
     # a set with no real `help` command doesn't complete `help` topics:
     # the synthesized help word is gone, default_mappings is the only
     # source of a help command now
-    st2 = completion_set_table({'go': build_plan(go)}, ())
+    headless = Appeal(name='p', default_mappings=None)
+    headless.command()(go)
+    st2 = completion_set_table(headless)
     assert complete_command_set(st2, ['help', 'go'], '-') == []
     assert complete_command_set(st2, ['help', 'zzz'], 'x') == []
     assert complete_command_set(st2, ['help'], 'g') == []
@@ -4834,18 +4849,21 @@ def test_branch_completion_edges():
         pass
     def top():
         pass
-    commands = {'db': build_plan(db_global), 'top': build_plan(top)}
-    sets = {'db': {'commands': {'mig': build_plan(mig)}, 'repeat': False}}
-    assert completions_set(commands, None, ['help', 'db'], '', sets=sets) == []
+    nested = Appeal(name='n', default_mappings=None)
+    nested.command('db')(db_global)
+    nested.command('db').command()(mig)
+    nested.command()(top)
+    assert completions_set(nested, ['help', 'db'], '') == []
 
     # cycling resolution: an entered, non-repeat inner set is
     # ineligible--the word resolves to the repeat root instead
     def rootcmd():
         pass
-    commands2 = {'db': build_plan(db_global), 'rootcmd': build_plan(rootcmd)}
-    sets2 = {'db': {'commands': {'mig': build_plan(mig)}, 'repeat': False}}
-    completions_set(commands2, None, ['db', 'mig', 'X', 'rootcmd'], '',
-                 repeat=True, sets=sets2)
+    cycling = Appeal(name='c', default_mappings=None, repeat=True)
+    cycling.command('db')(db_global)
+    cycling.command('db').command()(mig)
+    cycling.command()(rootcmd)
+    completions_set(cycling, ['db', 'mig', 'X', 'rootcmd'], '')
 
 
 def test_branch_text_formatter_edges():
@@ -5519,7 +5537,7 @@ def test_init_internal_edges():
     @db.default()
     def dbdefault(*words):
         pass
-    assert isinstance(app2._sub_defaults, dict)
+    assert [n._node_default for _, n in app2._iter_set_nodes()] == [dbdefault]
 
 
 def test_reachable_grind_more():
@@ -7541,7 +7559,7 @@ def test_restriction_hidden_and_deprecated():
         ([('main', False, False), ('sync', '', True)], "warning: option '--old-flag' is deprecated\n")
     assert run(['-v', 'sync']) == ([('main', True, False), ('sync', '', False)], '')
     # usage: hidden absent, deprecated present
-    assert strip_styles(app.global_plan.usage()) == 'main [--loud | -v|--verbose]'
+    assert strip_styles(app.global_plan.usage()) == 't [--loud | -v|--verbose]'
     assert strip_styles(app.command('sync').plan.usage()) == 't sync [--old-flag]'
     # the listing and the help page
     out = io.StringIO()
