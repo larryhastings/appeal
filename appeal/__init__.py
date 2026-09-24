@@ -2734,14 +2734,12 @@ class Appeal:
         # page renders--a set's listing, a leaf's tables--in the
         # dialect asked for
         pages = []
-        stock = (Appeal.help, Appeal.print_version)
         def walk(node, words):
-            for word, fn in node._visible_table().items():
-                if (format != 'troff'
-                        and getattr(fn, '__func__', fn) in stock):
-                    continue        # stock commands document themselves
-                                    # in help and man, not READMEs
-                                    # (ruled 2026-08-05)
+            # every visible command, the stock help and version included
+            # (Larry, 2026-09-24: "they're valid commands, the
+            # documentation documents valid commands"--reversing my
+            # 2026-08-05 exclusion of them from the Markdown exports)
+            for word in node._visible_table():
                 child = node._children[word]
                 path = words + (word,)
                 if child._table():

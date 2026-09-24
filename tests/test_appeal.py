@@ -1540,7 +1540,7 @@ def test_documentation_markdown_formats():
     assert '<dl>' in gh and '~~listen~~ bind on' in gh
     assert '### Arguments' in gh and '\n# Arguments' not in gh     # the page's level, not the docstring's
     assert '`<HOST>`' in gh                                       # the sheet's spelling of the role
-    assert '## t help' not in gh and '## t version' not in gh     # stock commands stay out of READMEs
+    assert '## t help' in gh                                     # stock commands are commands (Larry, 2026-09-24)
     cm = app.documentation('commonmark')
     assert '**`<HOST>`**' in cm and '> Interface' in cm
     # built from the corpus (Larry, 2026-09-24): references render as
