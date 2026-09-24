@@ -838,7 +838,9 @@ def test_star_args_option_windows():
     # summoned a size that never got its <WIDTH>, so it wasn't available yet
     got = run_both(draw, ['a', '--bold'])
     assert got[0] == 'usage'
-    assert got[1] == "'--bold' only becomes available if you specify <WIDTH>", got
+    # (the size's one operand wears the nearest name, as usage does:
+    # `[[-b|--bold] <SIZES>]...`--Larry, 2026-09-24)
+    assert got[1] == "'--bold' only becomes available if you specify <SIZES>", got
     # two occurrences on one instance: idempotent store-not-
     # default (Larry's ruling, 2026-07-18)--bold twice is bold
     got = run_both(draw, ['a', '1', '--bold', '--bold', '2'])
@@ -8872,7 +8874,7 @@ def test_promotion_across_precommand_eras():
     calm.command()(go)
     @calm.default()
     def fine(): pass
-    assert '<A> [<B>] [<C>] [<COMMAND>]' in strip_styles(calm._head_usage_markup())
+    assert '<A> [<B> [<C> [<COMMAND>]]]' in strip_styles(calm._head_usage_markup())
     # the same program with a chiding default: everything promoted
     @calm.default(valid=False)
     def chide(): raise _appeal.CommandError('say a command')
@@ -8885,7 +8887,7 @@ def test_promotion_across_precommand_eras():
     def db(port=None): pass
     @sets.command('db').command()
     def start(): pass
-    assert strip_styles(sets.command('db')._head_usage_markup()) == 'sets db [-h|--help] [<PORT>] [<COMMAND>]'
+    assert strip_styles(sets.command('db')._head_usage_markup()) == 'sets db [-h|--help] [<PORT> [<COMMAND>]]'
     strict = _appeal.Appeal(name='strict', stylesheet=False)
     strict.command()(db)
     strict.command('db').command()(start)
@@ -8907,7 +8909,7 @@ def test_promotion_across_precommand_eras():
     @deep.precommand()
     def gamma(z): pass
     deep.command()(go)
-    assert '<X> <Y> [-f|--flag] <Z>' in strip_styles(deep._head_usage_markup()), deep._head_usage_markup()
+    assert '[-f|--flag] <X> <Y> <Z>' in strip_styles(deep._head_usage_markup()), deep._head_usage_markup()
 
 
 def test_completion_walks_every_head_era():
@@ -9041,9 +9043,99 @@ def test_nothing_to_type_prints_nothing():
     @app.command()
     def must(a, c: Stamp, e: Bare): pass
     assert strip_styles(app.command('go')._head_usage_markup()) == \
-        'tool go [-h|--help] [-w|--when [-z|--zone <ZONE>]] <A> [<B>] [--zone <ZONE>] [<D>]'   # -z: --when's took it
+        'tool go [-h|--help] [-w|--when [-z|--zone <ZONE>]] [--zone <ZONE>] <A> [<B> [<D>]]'   # -z: --when's took it
     assert strip_styles(app.command('must')._head_usage_markup()) == \
-        'tool must [-h|--help] <A> [-z|--zone <ZONE>]'
-    from appeal.presentation import _operand_markup
-    assert strip_styles(_operand_markup(app.command('must').plan)) == '<A>'
-    assert '[]' not in strip_styles(_operand_markup(app.command('go').plan))
+        'tool must [-h|--help] [-z|--zone <ZONE>] <A>'
+    assert strip_styles(' '.join(app.command('must').plan.usage_body_units('oparg', options=False))) == '<A>'
+    assert '[]' not in strip_styles(' '.join(app.command('go').plan.usage_body_units('oparg', options=False)))
+
+
+def test_usage_nests_optionals():
+    # Larry, 2026-09-24: optional operands nest, POSIX's ellipsis sits
+    # inside the brackets for one operand and outside for a repeated
+    # unit, options come first, a group's own options live inside its
+    # brackets, the command placeholder nests when a line without a
+    # command is valid--and the one renderer on the plan spells the
+    # usage line, the table rows, and the messages alike.
+    import appeal as _appeal
+    from big.stylesheet import strip_styles
+    def in_the_middle(a, b, *, color='red'): return (a, b, color)
+    def surprise(a, *, color='red'): return (a, color)
+    def absorb(*words): return words
+    def span(a, b=None): return (a, b)
+    class Stamp0:
+        def __init__(self, *, zone='utc'): pass
+    class Stamp1:
+        def __init__(self, q, *, zone='utc'): pass
+    app = _appeal.Appeal(name='t', stylesheet=False)
+    @app.command()
+    def testo(a=0, b=1, c=2, d=3): pass
+    @app.command()
+    def something(x, y: in_the_middle = None, z=None): pass
+    @app.command()
+    def copy(file, *files: surprise): pass
+    @app.command()
+    def cp(src: absorb, dst): pass
+    @app.command()
+    def spanned(*, span: span = None, must: span): pass
+    @app.command()
+    def mid0(a, b=None, c: Stamp0 = None, d=None): pass
+    @app.command()
+    def mid1(a, b=None, c: Stamp1 = None, d=None): pass
+    @app.command()
+    def leafrest(a, b=None, *rest): pass
+    lines = {w: strip_styles(app.command(w)._head_usage_markup()) for w in
+             ('testo', 'something', 'copy', 'cp', 'spanned', 'mid0', 'mid1', 'leafrest')}
+    assert lines == {
+        'testo': 't testo [-h|--help] [<A> [<B> [<C> [<D>]]]]',
+        'something': 't something [-h|--help] <X> [[-c|--color <COLOR>] <A> <B> [<Z>]]',
+        'copy': 't copy [-h|--help] <FILE> [[-c|--color <COLOR>] <FILES>]...',
+        'cp': 't cp [-h|--help] [<SRC>...] <DST>',
+        'spanned': 't spanned [-h|--help] [-s|--span <A> [<B>]] -m|--must <A> [<B>]',
+        'mid0': 't mid0 [-h|--help] [-z|--zone <ZONE>] <A> [<B> [<D>]]',
+        'mid1': 't mid1 [-h|--help] <A> [<B> [[-z|--zone <ZONE>] <C> [<D>]]]',
+        'leafrest': 't leafrest [-h|--help] <A> [<B> [<REST>...]]',
+    }, lines
+    # the head: every era's options first, one nested run across the
+    # eras, the placeholder inside it when a line without a command is
+    # valid
+    pp = _appeal.Appeal(name='pp', stylesheet=False)
+    @pp.precommand()
+    def first(a, b=None, *, verbose=False): pass
+    @pp.precommand()
+    def second(c=None, *, region=''): pass
+    @pp.command()
+    def go(): pass
+    @pp.default()
+    def fine(): pass
+    assert strip_styles(pp._head_usage_markup()) == \
+        'pp [-h|--help [<SUBJECT>]] [-v|--verbose] [-r|--region <REGION>] <A> [<B> [<C> [<COMMAND>]]]'
+    # a table row renders its converter's operands through the same
+    # renderer (operands only; its options are rows of their own)
+    from appeal.presentation import merge_docs
+    rows = merge_docs(app.command('spanned').plan)['options']
+    assert [strip_styles(r[0]) for r in rows] == ['-s|--span <A> [<B>]', '-m|--must <A> [<B>]'], rows
+    # a message names an operand as usage does: the nearest name
+    try:
+        app.process(['mid1', 'a', '-z', 'utc'])
+        assert False
+    except _appeal.AppealUsageError as e:
+        assert str(e) == "'--zone' only becomes available if you specify <C>"
+    # a unit wider than the line breaks at a bracket's edge or before a
+    # bar, never between an option and its operand
+    from appeal.presentation import _break_unit
+    assert _break_unit('[-i|--int <VALUE> | -f|--float <VALUE> | -b|--flag]') == \
+        ['[-i|--int <VALUE>', '| -f|--float <VALUE>', '| -b|--flag]']
+    assert _break_unit('[[-c|--color <COLOR>] <A> <B> [<Z>]]') == \
+        ['[[-c|--color <COLOR>]', '<A> <B>', '[<Z>]]']
+    import contextlib, io
+    narrow = _appeal.Appeal(name='n', stylesheet=False, margin=40)
+    @narrow.command()
+    def many(alpha=0, beta=0, gamma=0, delta=0, epsilon=0, zeta=0): pass
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        narrow.help('many')
+    assert out.getvalue().startswith(
+        'usage: n many [-h|--help] [<ALPHA>\n'
+        '              [<BETA> [<GAMMA> [<DELTA>\n'
+        '              [<EPSILON> [<ZETA>]]]]]]\n'), out.getvalue()

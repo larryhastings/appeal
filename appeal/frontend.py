@@ -857,6 +857,51 @@ class GroupOption(OptionRule):
         return (self.key, 'group', self.child.minimum, self.child.maximum)
 
 
+def at_brackets(units):
+    "Merge runs of bracket-less units: what's left breaks only at the bracket groups."
+    merged = []
+    for unit in units:
+        if merged and not unit.startswith('[') and not merged[-1].startswith('['):
+            merged[-1] += ' ' + unit
+        else:
+            merged.append(unit)
+    return merged
+
+
+def nest_units(items):
+    """
+    Operands as usage units, NESTED (Larry, 2026-09-24): an optional
+    operand encloses everything after it, `<A> [<B> [<C> [<D>]]]`,
+    because the fill is greedy left to right--you can't give C
+    without B--so independent brackets would promise a choice that
+    isn't there.  items are (units, required, trailing, repeat) in
+    slot order.  A required operand is its units, bare; an optional
+    one is one bracket around its units and the rest of the run; a
+    repeated leaf spells POSIX's `[<FILE>...]` (the ellipsis inside:
+    zero or more of one operand) and a repeated group `[...]...`
+    (the brackets delimit the unit that repeats); a trailing operand
+    (reserved from the end) never depends on the optionals before it,
+    so it follows the run outside every bracket.  Returns the units.
+    """
+    main = [item for item in items if not item[2]]
+    trailing = [unit for item in items if item[2] for unit in item[0]]
+    def run(seq):
+        if not seq:
+            return []
+        units, required, _, repeat = seq[0]
+        rest = run(seq[1:])
+        if repeat:
+            if len(units) == 1:
+                own = [f'[{units[0]}...]']
+            else:
+                own = ['[' + ' '.join(units) + ']...']
+            return own + rest
+        if required:
+            return units + rest
+        return ['[' + ' '.join(units + rest) + ']']
+    return run(main) + trailing
+
+
 class Plan:
     """
     One grammar rule: one callable, analyzed.
@@ -994,147 +1039,141 @@ class Plan:
             head = style('program', escape_styles(self.name))
         return [head] + self.usage_body_units()
 
-    def usage_body_units(self):
+    def usage_body_units(self, role='argument', rename=None, options=True):
         """
-        The usage line's body as units.  v1's shape, kept: options
-        first (all strings, pipe-joined, converter names as metavars),
-        then operands; inside a group's brackets, the group's options
-        come first--so every bracket reads left-to-right as something
-        you can type (announce-first, truth in advertising).  A line
-        that spans several eras (the program's, a command's) composes
-        bodies.  A bracket group is one unit; a required option keeps
-        its strings and operands together, breaking only at the
-        bracket groups inside it (Larry, 2026-09-10).
+        The usage line's body as units, THE renderer of a plan's
+        grammar (Larry, 2026-09-24: one renderer, on the plan; the
+        tables and the head render through it too, so nothing
+        diverges).  Options first--every independent option: the
+        plan's own and those of any slot whose converter takes no
+        operands--then the operands as one nested run (see
+        nest_units).  A bracket group is one unit; a required option
+        keeps its strings and operands together, breaking only at the
+        bracket groups inside it (Larry, 2026-09-10).  `role` paints the
+        operands ('argument' on the line, 'oparg' in a table's option
+        row); `rename` is the display an outer transparent slot gives
+        this plan's one operand; options=False renders the operands
+        alone (an option's row shows its converter's operands, its
+        nested options being rows of their own).
         """
-        from big.stylesheet import style, escape_styles
-        from .presentation import decorate_argument
+        units = self.usage_option_units(options) if options else []
+        return units + nest_units(self.usage_operand_items(role, rename, options))
 
-        def _arg(name):
-            # a positional operand or an oparg: the name decorated
-            # EARLY into its placeholder (host -> <HOST>, via the
-            # argument_decoration transform) and tagged 'argument'
-            # (the color role).  An explicit @app.parameter rename
-            # rides the same decoration (ruled 2026-08-24, Larry confirmed
-            # 2026-09-18 with ruling 13: one uniform
-            # decoration; the SHAPE follows the app's stylesheet,
-            # ruled 2026-09-03, Larry confirmed 2026-09-18).
-            return style('argument',
-                         decorate_argument(name, self.decoration))
+    def usage_option_units(self, options=True):
+        """
+        The independent options as units, in declaration order: the
+        plan's own, then those of any slot whose converter takes no
+        operands (Larry, 2026-09-24: such a converter is always in
+        play, so its options are the command's).  An optional option
+        is one bracket group; a required one keeps its strings and
+        operands together, breaking at the groups inside; options
+        feeding one parameter read as alternatives, [--json | --yaml]
+        (Larry, 2026-09-09).
+        """
+        groups = {}
+        for o in self.options:
+            if o.restriction == 'hidden':
+                continue                    # recognized, shown nowhere
+            groups.setdefault(o.name, []).append(o)
+        units = []
+        for rules in groups.values():
+            if len(rules) == 1:
+                units.extend(self._option_units(rules[0]))
+                continue
+            text = ' | '.join(' '.join(self._option_parts(o)) for o in rules)
+            units.append(text if rules[0].required else '[' + text + ']')
+        for slot in self.slots:
+            child = slot.child
+            if not isinstance(child, Terminal) and not child.count_terminals():
+                units.extend(child.usage_option_units(options))
+        return units
 
-        def name_text(slot):
-            return _arg(slot.usage_name)
-
-        def transparent_name(slot):
-            # the outer slot's name flows through iff the child
-            # consumes exactly one operand: the parameter nearest the
-            # command that stands for that one word names it (Larry,
-            # 2026-09-16)--a rename deeper in the chain is the
-            # converter's own opinion, and is outranked.  Returns the
-            # FINAL display span, or None to keep the child's own.
-            if slot.child.sole_terminal_slot() is None:
-                return None
-            return name_text(slot)
-
-        def at_brackets(units):
-            # merge runs of bracket-less units: what's left breaks only
-            # at the bracket groups
-            merged = []
-            for unit in units:
-                if merged and not unit.startswith('[') and not merged[-1].startswith('['):
-                    merged[-1] += ' ' + unit
-                else:
-                    merged.append(unit)
-            return merged
-
-        def option_units(o):
-            # optional: one bracket group, one unit; required: no
-            # brackets, breaking only at the groups inside
-            parts = _option_parts(o)
-            if o.required:
-                return at_brackets(parts)
-            return ['[' + ' '.join(parts) + ']']
-
-        def _option_parts(o):
-            parts = ['|'.join(style('option', escape_styles(s))
-                              for s in o.strings)]
-            if o.child is not None:
-                if o.child.sole_terminal_slot() is not None:
-                    # the converter consumes exactly one operand: the
-                    # option's parameter is the one nearest the command
-                    # that stands for that word, so it names it (Larry,
-                    # 2026-09-16, the rule; 2026-09-18, for options too)
-                    name = (o.usage_name if o.usage_name is not None
-                            else o.name)
-                    parts.extend(body_units(o.child, rename=_arg(name)))
-                else:
-                    parts.extend(body_units(o.child))
-            elif o.consumes_operands:
-                if o.usage_name is not None:
-                    parts.append(_arg(o.usage_name))
-                else:
-                    # an option operand shows the NAME (the
-                    # parameter's, or the converter parameters' for a
-                    # multi-operand option), through the 'argument' role
-                    for name in o.oparg_names():
-                        parts.append(_arg(name))
-            return parts
-
-        def slot_units(slot, rename=None):
+    def usage_operand_items(self, role='argument', rename=None, options=True):
+        """
+        The operands as items for nest_units: (units, required,
+        trailing, repeat), one per slot that takes something from the
+        line.  A terminal is its placeholder; a group is its own
+        rendering (options first, when wanted, then its nested run),
+        under the rename an outer transparent slot gives it; a slot
+        whose converter takes no operands contributes nothing here
+        (its options are independent: usage_option_units).
+        """
+        items = []
+        for slot in self.slots:
             child = slot.child
             if isinstance(child, Terminal):
-                # rename, when present, is already final display text
-                name = rename if rename is not None else name_text(slot)
-                if slot.repeat:
-                    return [f'[{name}]...']
-                if slot.required:
-                    return [name]
-                return [f'[{name}]']
-            # the transparency rule: a converter that consumes
-            # exactly one operand is transparent to naming--the
-            # annotated parameter's name flows through to its
-            # terminal.  (An explicit rename on the inner
-            # parameter still wins.)  Applied at render time:
-            # plans are memoized and shared, so `flavor` used
-            # under two different outer names must render
-            # differently per use.
-            # a rename already in flight (from an outer transparent
-            # slot) wins through the whole chain: the OUTERMOST name
-            units = body_units(child, rename=(rename if rename is not None
-                                              else transparent_name(slot)))
+                name = rename if rename is not None else self._arg(slot.usage_name, role)
+                items.append(([name], slot.required, slot.trailing, slot.repeat))
+                continue
             if not child.count_terminals():
-                # a slot with nothing to type prints nothing (Larry,
-                # 2026-09-24): a converter that takes no operands has
-                # only its options, each already bracketed as it is
-                # optional--no group brackets around them, and none
-                # around nothing
-                return units
-            if slot.repeat:
-                return [f'[{" ".join(units)}]...']
-            if slot.required:
-                return units                    # a required group's own units
-            return [f'[{" ".join(units)}]']
+                continue
+            # the transparency rule: a converter that consumes exactly
+            # one operand is transparent to naming--the annotated
+            # parameter's name flows through to its terminal.  A rename
+            # already in flight (from an outer transparent slot) wins
+            # through the whole chain: the OUTERMOST name.  Applied at
+            # render time: plans are memoized and shared, so `flavor`
+            # under two outer names renders differently per use.
+            inner = rename if rename is not None else self.slot_rename(slot, role)
+            units = child.usage_body_units(role, inner, options)
+            items.append((units, slot.required, slot.trailing, slot.repeat))
+        return items
 
-        def body_units(plan, rename=None):
-            # options that feed one parameter are alternatives: the
-            # last given wins, so they read as a choice, [--json | --yaml]
-            # (Larry, 2026-09-09: exclusivity is one parameter, one value)
-            groups = {}
-            for o in plan.options:
-                if o.restriction == 'hidden':
-                    continue                    # recognized, shown nowhere
-                groups.setdefault(o.name, []).append(o)
-            units = []
-            for rules in groups.values():
-                if len(rules) == 1:
-                    units.extend(option_units(rules[0]))
-                    continue
-                text = ' | '.join(' '.join(_option_parts(o)) for o in rules)
-                units.append(text if rules[0].required else '[' + text + ']')
-            for slot in plan.slots:
-                units.extend(slot_units(slot, rename))
-            return units
+    def slot_rename(self, slot, role='argument'):
+        """
+        The display an outer slot lends the one operand of its
+        converter, or None: the parameter nearest the command that
+        stands for that one word names it (Larry, 2026-09-16).
+        """
+        if isinstance(slot.child, Terminal) or slot.child.sole_terminal_slot() is None:
+            return None
+        return self._arg(slot.usage_name, role)
 
-        return body_units(self)
+    def _arg(self, name, role='argument'):
+        # a positional operand or an oparg: the name decorated EARLY
+        # into its placeholder (host -> <HOST>, via the
+        # argument_decoration transform) and tagged with its role.  An
+        # explicit @app.parameter rename rides the same decoration
+        # (ruled 2026-08-24, Larry confirmed 2026-09-18 with ruling 13:
+        # one uniform decoration; the SHAPE follows the app's
+        # stylesheet, ruled 2026-09-03, Larry confirmed 2026-09-18).
+        from big.stylesheet import style
+        from .presentation import decorate_argument
+        return style(role, decorate_argument(name, self.decoration))
+
+    def _option_units(self, o):
+        # optional: one bracket group, one unit; required: no
+        # brackets, breaking only at the groups inside
+        parts = self._option_parts(o)
+        if o.required:
+            return at_brackets(parts)
+        return ['[' + ' '.join(parts) + ']']
+
+    def _option_parts(self, o):
+        from big.stylesheet import style, escape_styles
+        parts = ['|'.join(style('option', escape_styles(s))
+                          for s in o.strings)]
+        if o.child is not None:
+            rename = None
+            if o.child.sole_terminal_slot() is not None:
+                # the converter consumes exactly one operand: the
+                # option's parameter is the one nearest the command
+                # that stands for that word, so it names it (Larry,
+                # 2026-09-16, the rule; 2026-09-18, for options too)
+                name = (o.usage_name if o.usage_name is not None
+                        else o.name)
+                rename = self._arg(name)
+            parts.extend(o.child.usage_body_units('argument', rename))
+        elif o.consumes_operands:
+            if o.usage_name is not None:
+                parts.append(self._arg(o.usage_name))
+            else:
+                # an option operand shows the NAME (the parameter's,
+                # or the converter parameters' for a multi-operand
+                # option), through the 'argument' role
+                for name in o.oparg_names():
+                    parts.append(self._arg(name))
+        return parts
 
     def sole_terminal_slot(self):
         """

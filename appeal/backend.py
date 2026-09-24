@@ -8,7 +8,7 @@
 # through them (parcel + convert + dispatch).  The front end
 # (appeal/frontend.py) produces the Plan.
 
-from . import (quoted, escaped, _r, AppealConfigurationError, ConfigurationError,
+from . import (quoted, escaped, painted, _r, AppealConfigurationError, ConfigurationError,
                DataError, UsageError, did_you_mean)
 from .converters import convert, Option, MultiOption, verbatim, boolean
 from .frontend import Terminal, NO_DEFAULT
@@ -97,9 +97,10 @@ class PreOptionInstruction:
         # the owner is conjured (a chain of them for a nested group); the
         # option itself is the ORDINARY binding of its kind (Astra R09)
         if self.chain is not None:
-            target = _Chain(self.chain, processor.conjured)
+            target = _Chain(self.chain, processor.conjured, type(self.owner))
         else:
-            target = _Conjure(self.slot, self.converter_cls, processor.conjured)
+            target = _Conjure(self.slot, self.converter_cls, processor.conjured,
+                              type(self.owner))
         if self.factory is not None:
             binding = MultiBinding(target, self.name, self.rule)
         elif self.converter is not None:
@@ -243,9 +244,8 @@ def parse_short_options(s, classifiers):
         yield (option, arg)
 
 
-def _operand_list(names):
-    "Render required operand names as '<A> <B> and <C>' (usage's default form)."
-    toks = [f'<{n.upper()}>' for n in names]
+def _operand_list(toks):
+    "Join rendered operand placeholders: '<A>, <B> and <C>'."
     if len(toks) <= 1:
         return ''.join(toks)
     return ' '.join(toks[:-1]) + ' and ' + toks[-1]
@@ -255,9 +255,21 @@ def _availability_message(owner):
     """
     A summoned converter starved for operands: the option that summoned it
     isn't available until its group's required operands are supplied.  Built
-    from the starved converter itself -- it knows its own options and operands.
+    from the starved converter itself -- it knows its own options and operands
+    -- and spelled as the usage line spells them (Larry, 2026-09-24: through
+    the plan, under the nearest name the slot it was summoned for lends).
     """
+    from big.stylesheet import strip_styles
     options, operands = _own_shape(type(owner))
+    plan = type(owner).plan
+    # every summoned instance records the slot it was conjured for
+    parent_cls, slot_name = owner._conjured_for
+    slot = next(s for s in parent_cls.plan.slots if s.name == slot_name)
+    rename = parent_cls.plan.slot_rename(slot)
+    required = [painted(strip_styles(' '.join(units)), 'argument')
+                for units, req, trailing, repeat
+                in plan.usage_operand_items('argument', rename, options=False)
+                if req and not repeat]
     # the summon IS an option invoke, and every conjure binding writes
     # its own option's kwarg on the spot--so when kwargs is non-empty,
     # its first key is the option the user actually typed.  (A chain-
@@ -267,11 +279,11 @@ def _availability_message(owner):
         strings = options[name]
         spoken = next((s for s in strings if s.startswith('--')), strings[0])
         break
-    ops = _operand_list(operands)
+    ops = _operand_list(required)
     if spoken:
         return (f"{quoted(spoken, 'option')} only becomes available if you "
-                f"specify {escaped(ops)}")
-    return f"expected {escaped(ops)}" if ops else "expected an argument"
+                f"specify {ops}")
+    return f"expected {ops}" if ops else "expected an argument"
 
 
 class _Raw:
@@ -414,19 +426,21 @@ class _Conjure:
     Argument picks it up.  Marked _summoned: if it then starves for
     operands, the option wasn't available yet.
     """
-    __slots__ = ('slot', 'converter_cls', 'conjured')
-    def __init__(self, slot, converter_cls, conjured):
+    __slots__ = ('slot', 'converter_cls', 'conjured', 'parent_cls')
+    def __init__(self, slot, converter_cls, conjured, parent_cls):
         self.slot = slot
         self.converter_cls = converter_cls
         self.conjured = conjured        # the REGISTERING era's stash: an
                                         # option shared into another era
                                         # still conjures for its own era's
                                         # fill to pick up
+        self.parent_cls = parent_cls    # whose slot this fills
     def resolve(self, processor):
         obj = self.conjured.get(self.slot)
         if obj is None:
             obj = self.converter_cls()
             obj._summoned = True
+            obj._conjured_for = (self.parent_cls, self.slot)
             self.conjured[self.slot] = obj
         return obj
 
@@ -438,19 +452,23 @@ class _Chain:
     the top, each stashed by its slot so each level's Argument picks
     its instance up during normal filling; the deepest is the owner.
     """
-    __slots__ = ('chain', 'conjured')
-    def __init__(self, chain, conjured):
+    __slots__ = ('chain', 'conjured', 'parent_cls')
+    def __init__(self, chain, conjured, parent_cls):
         self.chain = chain                  # [(slot_name, converter_cls), ...]
         self.conjured = conjured            # the registering era's stash
+        self.parent_cls = parent_cls        # the top of the chain's parent
     def resolve(self, processor):
         owner = None
+        parent = self.parent_cls
         for slot_name, cls in self.chain:
             obj = self.conjured.get(slot_name)
             if obj is None:
                 obj = cls()
                 obj._summoned = True
+                obj._conjured_for = (parent, slot_name)
                 self.conjured[slot_name] = obj
             owner = obj
+            parent = cls
         return owner
 
 
@@ -649,6 +667,9 @@ class Converter:
                                         # group ('-g'), for its count-error message
     _optarg_root = None                 # the top oparg group's class, for computing
                                         # the valid operand counts (nested groups)
+    _conjured_for = None                # (parent converter class, slot name) on an
+                                        # instance conjured for a positional slot:
+                                        # the slot lends its name to the message
 
     @classmethod
     def fixup_converters(cls, converter):

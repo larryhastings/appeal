@@ -3342,7 +3342,9 @@ def test_chain_options_deep_shapes():
         app2.process(['grandparent2', '--flag', '5'])
         assert False, 'expected AppealUsageError'
     except appeal.AppealUsageError as e:
-        assert 'expected <NEED>' in str(e), e
+        # (parent2 takes exactly one operand--enfant takes none--so its
+        # word wears the nearest name, <P>, as usage spells it)
+        assert 'expected <P>' in str(e), e
     # a nested option that takes SEVERAL opargs isn't conjurable--the
     # chain pre-registration skips it, so it can't summon its group
     def pt(x: int, y: int):
@@ -6292,7 +6294,7 @@ def test_commandless_help_takes_no_topic():
     def grep(pattern, *files, ignore_case=False):
         return (pattern, files, ignore_case)
     page = ('exit', 0,
-            'usage: grep [-h|--help] [-i|--ignore-case] <PATTERN> [<FILES>]...')
+            'usage: grep [-h|--help] [-i|--ignore-case] <PATTERN> [<FILES>...]')
     assert run(app, ['-h']) == page
     assert run(app, ['-h', 'foo']) == page             # foo isn't a topic
     assert run(app, ['--help', 'foo']) == page
@@ -7003,7 +7005,7 @@ def test_verbatim():
             app.main(['run', '-h'])
         except SystemExit as e:
             assert e.code == 0
-    assert out.getvalue().startswith('usage: tron run [-h|--help] [<ARGS>]...'), out.getvalue()
+    assert out.getvalue().startswith('usage: tron run [-h|--help] [<ARGS>...]'), out.getvalue()
     # completion stands down at a verbatim position; elsewhere it speaks
     assert app.complete(['run'], '-') == []
     assert app.complete(['run', 'a'], '-') == []
@@ -7145,7 +7147,7 @@ def test_path_classes_are_leaves():
     @app.command()
     def g(p: Tagged): return (str(p), p.tag)
     assert strip_styles(app.command('g').plan.usage()) == \
-        't g [-t|--tag <TAG>] [<P>]...'
+        't g [-t|--tag <TAG>] [<P>...]'
     assert app.process(['g', 'a', '--tag', 'x']).result == ('a', 'x')
     try:
         app.process(['f', 'a', 'b', 'c'])
@@ -7630,7 +7632,7 @@ def test_nested_documentation_across_option_edges():
     # any level open a section; an empty section is legal.
     import contextlib, io
     from big.stylesheet import strip_styles
-    from appeal.presentation import merge_docs, _operand_markup
+    from appeal.presentation import merge_docs
     app = Appeal(name='tool', stylesheet=False)
     def color(hue, *, saturation=1, value=1):
         """
@@ -7736,11 +7738,11 @@ def test_nested_documentation_across_option_edges():
     # non-transparent nested converter spelled out
     def pair(a, b): pass
     def shapes(first, p: pair, *rest, count: int = 1): pass
-    assert strip_styles(_operand_markup(app.command('render').plan.options[0].child)) == '<S> <COLOR>'
+    assert strip_styles(' '.join(app.command('render').plan.options[0].child.usage_body_units('oparg', options=False))) == '<S> <COLOR>'
     @app.command()
     def draw(*, s: shapes = None): pass
     (row,) = merge_docs(app.command('draw').plan)['options']
-    assert strip_styles(row[0]) == '-s <FIRST> <A> <B> [<REST>]...', row
+    assert strip_styles(row[0]) == '-s <FIRST> <A> <B> [<REST>...]', row
     def opt(x=1): pass
     @app.command()
     def draw2(*, o: opt = None): pass

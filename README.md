@@ -456,7 +456,7 @@ app.main()
 
 The usage reads:
 
-    cp [<SRC>]... <DEST>
+    cp [<SRC>...] <DEST>
 
 Run `script.py cp a b c`, and Appeal fills `src` with `('a',
 'b')` and `dest` with `'c'`--the *last* argument lands in
@@ -510,7 +510,7 @@ app.main()
 
 Now the `fgrep` command-line usage looks like this:
 
-    fgrep [-c|--color color] [-n|--number number] [-i|--ignore-case] pattern [filenames]...
+    fgrep [-c|--color color] [-n|--number number] [-i|--ignore-case] pattern [filenames...]
 
 Again, a lot just happened.
 
@@ -998,7 +998,7 @@ Here, Appeal would introspect `fgrep()`, then also
 introspect `int_and_float()`.  The resulting usage
 string would now look like this:
 
-    fgrep [-p|--position integer real] pattern [filenames]...
+    fgrep [-p|--position integer real] pattern [filenames...]
 
 `--position` takes *two* opargs.  Appeal would
 call `int` on the first one and `float` on the second
@@ -1823,7 +1823,7 @@ appears; the converter's default (`math.inf`) fills when `-j`
 appears bare.  The usage line even tells the user the oparg is
 optional:
 
-    make [-j|--jobs [jobs]] [targets]...
+    make [-j|--jobs [jobs]] [targets...]
 
 An optional oparg is *greedy*: when `-j` has a next string, it
 takes it--whatever it looks like.  So `make -j 5` is five
@@ -3037,7 +3037,7 @@ those for the arguments, options, and opargs of your command:
 Putting it all together: if you wanted to write an `fgrep`
 command with a usage string like this:
 
-    fgrep [-v|--verbose] [-l|--level level] pattern [file]...
+    fgrep [-v|--verbose] [-l|--level level] pattern [file...]
 
 you'd write it as follows:
 

@@ -308,7 +308,7 @@ Options
      [('tron', False, 4), ('run', ['ls', '-la', '--', '-h'])]),
     (['run', '-h'], 0,
      """\
-usage: tron run [-h|--help] [<ARGS>]...
+usage: tron run [-h|--help] [<ARGS>...]
 
 Run a command inside the container.
 
@@ -449,7 +449,7 @@ DL = [
     (['-h'], 0,
      """\
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 
 Download videos.
 
@@ -487,7 +487,7 @@ Options
 error: missing argument 'url'
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 """,
      []),
     (['http://a/1', '--quality', 'medium'], 2,
@@ -496,7 +496,7 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
 error: invalid value for 'quality': 'medium' (must be one of 'best', 'worst')
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 """,
      []),
     (['http://a/1', '--retries', 'x'], 2,
@@ -505,7 +505,7 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
 error: invalid value for 'retries': 'x' (invalid literal for int() with base 10: 'x')
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 """,
      []),
     (['--', '-weird-url'], 0,
@@ -518,7 +518,7 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
 error: unknown option '--bogus' (did you mean '--out'?)
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 """,
      []),
     (['--version'], 0,
@@ -533,7 +533,7 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
 error: option '-q' requires a value
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
-          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>]...
+          [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
 """,
      []),
 ]

@@ -1034,7 +1034,7 @@ class SmokeTests(AppealTestsBase):
         # all three show <FILE>
         # (the line wraps after [-h|--help] joined it, 2026-09-08)
         self.assertIn("<FILE> <FILE>", text)
-        self.assertIn("[<FILE>]...", text)
+        self.assertIn("[<FILE>...]", text)
 
     def test_two_or_more_files_1(self):
         self.bind_two_or_more_files()

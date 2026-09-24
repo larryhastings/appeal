@@ -157,6 +157,15 @@ def quoted(text, role=None):
     return r[0] + inner + r[0]
 
 
+def painted(text, role):
+    """
+    Text for an error message, painted in a role as it is on the usage
+    line but not quoted: a placeholder, `<C>`.  Markdown, like quoted():
+    a span in the role, marked .quoted so it is paint, not a reference.
+    """
+    return f'[{escaped(text)}]{{.{role} .quoted}}'
+
+
 _PUNCTUATION = frozenset('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~')
 
 
@@ -3183,17 +3192,27 @@ class Appeal:
     def _head_usage_units(self):
         """
         The usage line for this node's program, as UNITS: the program
-        name, then everything typed before a command word--every head
-        era's units in era order, the metadata precommand's -h/--help/
-        --version first (Larry, 2026-09-08: they aren't special enough
-        to break the rules; v1 hid them)--then the <COMMAND> placeholder
-        when this node dispatches commands.  A subcommand set's line
-        shows its own command's options and operands.
+        name; every head era's independent options, in era order, the
+        metadata precommand's -h/--help/--version first (Larry,
+        2026-09-08: they aren't special enough to break the rules; v1
+        hid them); then the head's operands as ONE nested run across
+        the eras (Larry, 2026-09-24: the head is one linear run, and an
+        option is never predicated on an optional operand of another
+        era); then, when this node dispatches commands, the <COMMAND>
+        placeholder--inside the run's brackets when a line without a
+        command is valid (a command can't be given without every
+        optional operand before it: no guessing at words), after them
+        when the command is required (which promoted them all).  A
+        subcommand set's line shows its own command's options and
+        operands the same way.
         """
         from big.stylesheet import style, escape_styles
+        from .frontend import nest_units
         units = [style('program', escape_styles(self._prog()))]
-        for plan in self._head_plans():
-            units.extend(plan.usage_body_units())
+        plans = self._head_plans()
+        for plan in plans:
+            units.extend(plan.usage_option_units())
+        items = [item for plan in plans for item in plan.usage_operand_items()]
         if self._table():
             # the placeholder is a hole to fill, like every other
             # placeholder: argument decoration AND argument role (Larry,
@@ -3202,9 +3221,8 @@ class Appeal:
             from .presentation import decorate_argument
             text = style('argument', decorate_argument('command',
                                                        self._decoration_entry()))
-            # bracketed when a line stopping here is valid (Larry,
-            # 2026-09-22: the default handler says whether it is)
-            units.append(f'[{text}]' if self._default_valid else text)
+            items.append(([text], not self._default_valid, False, False))
+        units.extend(nest_units(items))
         return units
 
     def _precommand_plan(self):

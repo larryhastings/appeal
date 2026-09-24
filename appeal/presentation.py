@@ -648,6 +648,11 @@ def help_stylesheet(file=None):
     return resolve_stylesheet(None, file)
 
 
+def _break_unit(unit):
+    "A usage unit's pieces: split at the spaces beside a bracket or before a bar."
+    return _re.split(r' (?=[\[|])|(?<=\]) ', unit)
+
+
 def render_baked_help(pieces, margin=79, file=None,
                       stylesheet=None, plain_stylesheet=None):
     """
@@ -685,6 +690,15 @@ def render_baked_help(pieces, margin=79, file=None,
             # (Larry, 2026-09-10)
             span = len(measure(units[0])) if units else 0
             hang = span + 1 if span < 16 else 8
+            # a unit is unbreakable--unless it alone is wider than a
+            # continuation line, when it breaks inside (Larry,
+            # 2026-09-24: a nested run is one unit, and can be long):
+            # at a bracket's edge or before an alternative's bar, never
+            # between an option and its operand
+            room = margin - len(prefix) - hang
+            units = [piece for unit in units
+                     for piece in (_break_unit(unit) if len(measure(unit)) > room
+                                   else [unit])]
             body = wrap_words(units, margin, raw=measure,
                               indent=(prefix, ' ' * (len(prefix) + hang)))
             out.append(sheet.render(body))
@@ -1762,59 +1776,28 @@ def summary(callable):
     return ' '.join(markdown(scan_docstring(doc)['summary']).split())
 
 
-def _operand_markup(plan, decoration=None, rename=None):
-    """
-    A plan's operands as a usage fragment, role-tagged: `<HUE>`,
-    `[<LEVEL>]`, `[<FILE>]...`; a nested converter's operands are
-    spelled out (or its outer name, when it takes exactly one).
-    `rename`, when given, is the display for the plan's one operand--
-    the option's own name, when a group option's converter takes
-    exactly one (Larry, 2026-09-18).
-    """
-    bits = []
-    for s in plan.slots:
-        if isinstance(s.child, Terminal) or s.child.sole_terminal_slot():
-            text = (rename if rename is not None
-                    else style('oparg', decorate_argument(s.usage_name, decoration)))
-        else:
-            text = _operand_markup(s.child, decoration)
-            if not text:
-                continue        # nothing to type: nothing shown (Larry, 2026-09-24)
-        if s.repeat:
-            text = f'[{text}]...'
-        elif not s.required:
-            text = f'[{text}]'
-        bits.append(text)
-    return ' '.join(bits)
-
-
 def _option_display(o, decoration=None):
     """
     The option as shown in help tables, role-tagged:
     '⦃option⦙-t⦄|⦃option⦙--times⦄ ⦃oparg⦙<TIMES>⦄'.  Built
-    structurally (option strings vs opargs), so nothing downstream
-    has to re-derive it.
+    structurally: the strings, then the converter's operands rendered
+    by the plan itself (Larry, 2026-09-24: the one renderer)--never
+    its nested options, those are the row's own Options block; a
+    converter taking exactly one operand wears the option's name.
     """
     bits = ['|'.join(style('option', escape_styles(s)) for s in o.strings)]
     if o.child is not None:
-        # a mini-usage of the group's operands (Larry, 2026-09-10)--never
-        # its nested options: those are the row's own Options block.  A
-        # converter taking exactly one operand: the option names it
         rename = None
         if o.child.sole_terminal_slot() is not None:
             name = o.usage_name if o.usage_name is not None else o.name
-            rename = style('oparg', decorate_argument(name, decoration))
-        text = _operand_markup(o.child, decoration, rename)
-        if text:
-            bits.append(text)
+            rename = o.child._arg(name, 'oparg')
+        bits.extend(o.child.usage_body_units('oparg', rename, options=False))
     elif o.consumes_operands:
         names = ([o.usage_name] if o.usage_name is not None
                  else o.oparg_names())
         for name in names:
             bits.append(style('oparg', decorate_argument(name, decoration)))
     return ' '.join(bits)
-
-
 
 
 def man_page(prog, corpus, usage, command_pages=None, version=None,

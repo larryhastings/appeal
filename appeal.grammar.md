@@ -409,8 +409,35 @@ upper-cased**: `[-t|--times <TIMES>]`, `<WIDTH>`.  That's the default
 `argument_decoration` presentation transform (`<{name.upper()}>`);
 an explicit `@app.parameter(usage=...)` rename replaces it, literally.
 It decorates positional operands and option operands (opargs) alike.
+
+**Nesting** (Larry, 2026-09-24).  Optional operands nest, left to
+right: `<A> [<B> [<C> [<D>]]]`, because the fill is greedy--you can't
+give `c` without `b`--so independent brackets would promise a choice
+that isn't there.  A converter group nests inside its own brackets
+the same way, `[-s|--span <A> [<B>]]`, and a group inside an optional
+run sits inside the run: `<X> [[-c|--color <COLOR>] <A> <B> [<Z>]]`.
+Repetition is POSIX's: `[<FILE>...]` is zero or more of one operand,
+`<FILE>...` one or more; a repeated unit of several tokens keeps the
+ellipsis outside the brackets that delimit it, `[[-c|--color <COLOR>]
+<REST>]...`.  A trailing operand (reserved from the end, after an
+absorbing group) never depends on the optionals before it and follows
+the run: `cp [<SRC>...] <DST>`.  Options are independent of position
+and come first--a command's own, and at the head every era's, then
+one operand run across the eras; an option belonging to a converter
+that takes operands lives inside that group's brackets, first; one
+belonging to a converter that takes none is an ordinary option of the
+command.  The `<COMMAND>` placeholder nests inside the run when a line
+without a command is valid (`@app.default()`: `<A> [<B> [<COMMAND>]]`,
+since a command can't be given without every optional operand before
+it--Appeal never guesses that a word is a command), and follows it,
+promoted-required, when the command is required.  One renderer, on
+the plan, spells all of this--the usage line, the tables' option rows,
+and the messages that name an operand.
+
 Usage lines wrap at whole units--a bracket group never splits across
-lines--with continuations aligned under the first.
+lines, unless it alone is wider than a line, when it breaks at a
+bracket's edge or before an alternative's bar, never between an
+option and its operand--with continuations aligned under the first.
 
 `-h` and `--help` exist automatically (v1, probed): they print the
 usage line, then the command's docstring rendered to the margin at
@@ -452,7 +479,8 @@ write either word.  A usage line that wraps hangs its continuation
 under the first thing after the program span--at the span's width
 plus one, or at 8 when the span is 16 or longer--and never breaks
 inside a unit: the program span, a bracket group, or a required
-option with its operands.
+option with its operands (a unit wider than a line on its own is the
+exception: it breaks at a bracket's edge or before a bar).
 
 **Parameter documentation**: the docstring is Markdown.  A heading
 of any level, ATX or setext, reading exactly `Arguments`, `Options`,
