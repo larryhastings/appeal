@@ -871,6 +871,34 @@ def _global_trailer(node):
     return _line_trailer(root, root._program_usage_units())
 
 
+def _unknown_command(word, sets):
+    """
+    The error for a command word no set claimed, suggesting the
+    closest command from any of `sets`--the ones the first pass
+    consulted, deepest first, the root last (Larry, 2026-09-24): a
+    match from a set below the root says whose it is.
+    """
+    import difflib
+    pool = {}
+    for node in sets:
+        for candidate in node._visible_table():
+            pool.setdefault(candidate, node)
+    matches = difflib.get_close_matches(word, list(pool), n=2)
+    def spell(match):
+        node = pool[match]
+        text = quoted(match, 'command')
+        if node is not node.root:
+            text += f" of {quoted(node._prog(), 'command')}"
+        return text
+    if not matches:
+        hint = ''
+    elif len(matches) == 1:
+        hint = f" (did you mean {spell(matches[0])}?)"
+    else:
+        hint = f" (did you mean {spell(matches[0])} or {spell(matches[1])}?)"
+    return UsageError(f"unknown command {quoted(word, 'command')}{hint}")
+
+
 def _overview_trailer(node):
     """
     A UsageError trailer for a command set: the set's usage line, then
@@ -1123,7 +1151,7 @@ def _refuse_orphan_method(callable):
 
 class _Line:
     "One command line's parse in progress: the steps, and the state eras relay."
-    __slots__ = ('words', 'steps', 'dashdash', 'bled', 'tried', 'path')
+    __slots__ = ('words', 'steps', 'dashdash', 'bled', 'tried', 'path', 'popped')
     def __init__(self, argv):
         self.words = PushbackIterator(argv)     # the line's tokens, consumed
                                         # era by era: an era drains what's
@@ -1147,6 +1175,10 @@ class _Line:
                                         # `--`, Larry 2026-09-08: the next era
                                         # starts fresh unless bled into)
         self.tried = {}                 # the last era's option strings (its own
+        self.popped = []                # the sets that tried the current word
+                                        # and passed it up (Larry, 2026-09-24:
+                                        # the second pass suggests from every
+                                        # set the first pass consulted)
                                         # and what bled into it): the scope a
                                         # mistyped option in command position
                                         # suggests from, wherever it surfaces
@@ -3745,22 +3777,27 @@ class Appeal:
             if word not in table:
                 if not top:
                     line.words.push(word)       # a parent may own it
+                    line.popped.append(self)    # ...this set tried and passed
                     return dispatched
                 else:
                     dash = word.startswith('-') and not line.dashdash
                     if not dash and not table:
                         # a program with no commands: one word too many
                         err = UsageError(f"unexpected argument {quoted(word, 'argument')}")
-                    else:
-                        err = _unexpected(word, line.tried if dash
-                                          else self._visible_table(),
-                                          line.dashdash,
+                    elif dash:
+                        err = _unexpected(word, line.tried, line.dashdash,
                                           self.root._option_placements(line.path))
+                    else:
+                        # the second pass (Larry, 2026-09-24): the first
+                        # tried the word at every set it popped up
+                        # through; the closest match comes from any of them
+                        err = _unknown_command(word, line.popped + [self])
                     # outside any command's era: global usage (the overview
                     # page when there are commands, the usage line alone
                     # when there aren't)
                     err.usage = _global_trailer(self)
                     raise err
+            line.popped.clear()                       # a word found: a fresh chain
             depth = len(self._words())                # root: 0
             line.path[depth:] = [word]                # this set's word, replacing
                                                       # a cycling set's previous

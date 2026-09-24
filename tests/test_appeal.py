@@ -9144,3 +9144,55 @@ def test_usage_nests_optionals():
         'usage: n many [-h|--help] [<ALPHA>\n'
         '              [<BETA> [<GAMMA> [<DELTA>\n'
         '              [<EPSILON> [<ZETA>]]]]]]\n'), out.getvalue()
+
+
+def test_unknown_command_suggests_from_every_set_tried():
+    # Larry, 2026-09-24: two passes from the same set.  The first
+    # looks for an exact match, popping up to cycling ancestors and
+    # trying again; the second, only when the first fails, suggests
+    # the closest match from any set the first pass consulted--a
+    # match from below the root says whose it is.
+    import appeal as _appeal
+    import contextlib, io
+    def program(root_cycles, db_cycles):
+        app = _appeal.Appeal(name='tool', stylesheet=False, repeat=root_cycles)
+        @app.command()
+        def status(): pass
+        @app.command(repeat=db_cycles)
+        def db(): pass
+        @app.command('db').command()
+        def migrate(): pass
+        @app.command('db').command()
+        def backup(): pass
+        return app
+    def error(app, argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            app.run(argv)
+        return err.getvalue().splitlines()[0]
+    # db cycles and so does the root: `backp` was tried at db, then at
+    # the root--db's `backup` is the suggestion, and it says so
+    both = program(True, True)
+    assert error(both, ['db', 'migrate', 'backp']) == \
+        "error: unknown command 'backp' (did you mean 'backup' of 'tool db'?)"
+    assert error(both, ['db', 'migrate', 'stauts']) == \
+        "error: unknown command 'stauts' (did you mean 'status'?)"
+    # db doesn't cycle: `backp` after `db migrate` was never a db
+    # subcommand, so `backup` isn't offered--it couldn't have worked
+    root_only = program(True, False)
+    assert error(root_only, ['db', 'migrate', 'backp']) == "error: unknown command 'backp'"
+    # the first word under db is db's to try, cycling or not: it
+    # popped from db to the cycling root, and the suggestion says whose
+    assert error(root_only, ['db', 'backp']) == \
+        "error: unknown command 'backp' (did you mean 'backup' of 'tool db'?)"
+    # two sets in the pool, each spelled as its own: the deeper set's
+    # match is qualified, the root's isn't
+    twin = _appeal.Appeal(name='t', stylesheet=False, repeat=True)
+    @twin.command()
+    def syncing(): pass
+    @twin.command(repeat=True)
+    def db(): pass
+    @twin.command('db').command()
+    def sinking(): pass
+    assert error(twin, ['db', 'sinking', 'sinkng']) == \
+        "error: unknown command 'sinkng' (did you mean 'sinking' of 't db' or 'syncing'?)"
