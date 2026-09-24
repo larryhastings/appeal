@@ -2330,13 +2330,18 @@ the theme vocabulary--lives in
 [appeal.documentation.md](appeal.documentation.md).
 Every example in it is executed by the test suite.
 
-And the same corpus renders one more dialect:
+And the same corpus renders two more dialects.
 `app.documentation('troff')` returns your program as a troff
 man(1) page--NAME, SYNOPSIS, OPTIONS, a COMMANDS section with a
 subsection per command at every depth (`tool db start` gets
 its own), and a TOPICS section--assembled from the docstrings
-you already wrote.  (Returns the text; where it installs is
-your packaging's business.)
+you already wrote.  `app.documentation('gfm')` (GitHub's
+Markdown) and `'commonmark'` return the same thing as a README:
+a section per command at every depth with its usage line,
+documentation, arguments, and options, then one per topic.  The
+words the usage line paints are code spans on the page, and a
+reference in your prose reads as it does in help.  (All three
+return text; where it goes is your business.)
 
 
 ## Tab Completion

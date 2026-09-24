@@ -149,24 +149,79 @@ def scan_blocks(blocks, where=None, heading=None):
 
 
 def to_github(text):
-    """
-    A docstring's Markdown re-spelled for GitHub flavor: big's gfm
-    writer (definition lists become inline-HTML <dl>; strikethrough
-    and alerts GitHub renders natively--Larry's ruling, 2026-08-05).
-    """
+    "Markdown text re-spelled for GitHub flavor, through big's gfm writer."
     from big.markdown import parse, render_document
     return render_document(parse(text), 'gfm')
 
 
 def to_commonmark(text):
-    """
-    A docstring's Markdown re-spelled for plain CommonMark: big's
-    commonmark writer (definition lists become bold term +
-    blockquote, strikethrough is dropped, alerts become bold-labelled
-    blockquotes).
-    """
+    "Markdown text re-spelled as plain CommonMark, through big's writer."
     from big.markdown import parse, render_document
     return render_document(parse(text), 'commonmark')
+
+
+def markdown_export(prog, corpus, usage, format, command_pages=(),
+                    topics=()):
+    """
+    The program's documentation as Markdown--'gfm' (definition lists
+    as inline-HTML <dl>; strikethrough and alerts GitHub renders
+    natively--Larry's ruling, 2026-08-05) or 'commonmark' (definition
+    lists as bold term + blockquote, strikethrough dropped, alerts as
+    bold-labelled blockquotes)--built from the corpus the help page
+    and the man page render (Larry, 2026-09-24: not from raw
+    docstrings, which lost references and copied heading levels).
+    Full mode, like the man page: a section per command at every
+    depth (its usage line, summary, prose, arguments and options),
+    then a section per topic.  Structure is big's nodes through its
+    writer; the role markup in terms and references is spelled by the
+    Markdown sheet.  command_pages and topics are the man page's.
+    """
+    from big.markdown import (parse, render_document, CodeBlock, Heading,
+                              MarkdownDocument, Node, StyledText, Text)
+    sheet = markdown_sheet()
+    blocks = []
+
+    def heading(level, text):
+        blocks.append(Heading(level, [Text(text)]))
+
+    def page(corpus, usage, level):
+        # a page's body: usage, summary, prose, then the tables one
+        # level below the page's heading
+        blocks.append(CodeBlock(f'usage: {strip_styles(usage)}', ''))
+        blocks.extend(corpus['summary'])
+        blocks.extend(corpus['documentation'])
+        for kind in ('arguments', 'options'):
+            if corpus[kind]:
+                blocks.extend(rows_document(
+                    corpus[kind], '#' * level + ' ' + kind.capitalize(),
+                    None, None, level).blocks)
+
+    heading(1, prog)
+    page(corpus, usage, 2)
+    for words, sub_usage, sub_corpus in command_pages:
+        heading(2, f'{prog} {words}')
+        page(sub_corpus, sub_usage, 3)
+    for name, topic in topics:
+        heading(2, f'{prog} help {name}')
+        blocks.extend(topic['summary'])
+        blocks.extend(topic['documentation'])
+
+    def spell(node):
+        # a StyledText--a row's term, a resolved reference--is role
+        # markup: the sheet spells it, and the writer sees plain text
+        for field in node._fields:
+            value = getattr(node, field)
+            if isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, StyledText):
+                        value[i] = Text(sheet.render(item.text))
+                    else:
+                        spell(item)
+            elif isinstance(value, Node):
+                spell(value)
+    document = MarkdownDocument(blocks)
+    spell(document)
+    return render_document(document, format)
 
 
 ##
@@ -351,6 +406,26 @@ _base_theme = {
 }
 
 plain_theme = ruled_headings(_base_theme)
+
+# The Markdown target (Larry, 2026-09-24): documentation('gfm') and
+# ('commonmark') render the same corpus the help page and the man page
+# do, and a role's spelling there is this sheet's business, not the
+# writer's--the words the usage line paints are code spans on the
+# page.  Structure (headings, definition lists, code blocks) is big's
+# writer's; only the role markup inside a row's term or a resolved
+# reference passes through here.
+markdown_theme = {**plain_theme,
+                  'program':  ('T', '`T`'),
+                  'command':  ('T', '`T`'),
+                  'argument': ('T', '`T`'),
+                  'oparg':    ('T', '`T`'),
+                  'option':   ('T', '`T`')}
+
+
+def markdown_sheet():
+    "The sheet that spells roles as Markdown, composed like the plain one."
+    return (markdown_defaults | transforms | plain_stylesheet_palette
+            | StyleSheet(markdown_theme))
 
 uncolored_theme = {
     **_base_theme,

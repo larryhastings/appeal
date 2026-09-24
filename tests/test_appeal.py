@@ -1533,10 +1533,40 @@ def test_documentation_markdown_formats():
         : Interface to ~~listen~~ bind on.
         """
     gh = app.documentation('gfm')
-    assert '# t' in gh and '## t serve' in gh
+    assert gh.startswith('# t\n\n```\nusage: t [-h|--help [<SUBJECT>]] <COMMAND>\n```\n'), gh
+    assert '## t serve\n\n```\nusage: t serve [-h|--help] <HOST>\n```\n\nStart the server.' in gh, gh
     assert '<dl>' in gh and '~~listen~~ bind on' in gh
+    assert '### Arguments' in gh and '\n# Arguments' not in gh     # the page's level, not the docstring's
+    assert '`<HOST>`' in gh                                       # the sheet's spelling of the role
+    assert '## t help' not in gh and '## t version' not in gh     # stock commands stay out of READMEs
     cm = app.documentation('commonmark')
-    assert '**host**' in cm and '> Interface' in cm
+    assert '**`<HOST>`**' in cm and '> Interface' in cm
+    # built from the corpus (Larry, 2026-09-24): references render as
+    # in help, every depth gets a section, a set's page carries its
+    # tables, topics follow
+    deep = _appeal.Appeal('deep', doc='Manages things.')
+    @deep.command()
+    def copy(src, dst, *, force=False):
+        "Copy [src]{.argument} to [dst]{.argument} unless [force]{.option}."
+    @deep.command('db').command()
+    def start(port: int = 5432): "Start the database."
+    @deep.command()
+    def db(*, url=''): "Database things."
+    deep.topic('lore', 'The lore.\n\nMore lore.')
+    gh = deep.documentation('gfm')
+    assert 'Copy `<SRC>` to `<DST>` unless `-f`|`--force`.' in gh, gh
+    assert gh.index('## deep db\n') < gh.index('## deep db start\n') < gh.index('## deep help lore\n\nThe lore.\n\nMore lore.')
+    assert '```\nusage: deep db start [-h|--help] [<PORT>]\n```' in gh
+    assert '`-u`|`--url` `<URL>`' in gh
+    # a bare app: its one page, the program's documentation outranking
+    # its prose as everywhere
+    bare = _appeal.Appeal('bare', doc='Program doc.')
+    @bare.precommand()
+    def main(thing, *, loud=False):
+        "Own prose."
+    md = bare.documentation('commonmark')
+    assert md.startswith('# bare\n\n```\nusage: bare [-h|--help] [-l|--loud] <THING>\n```\n\nProgram doc.'), md
+    assert 'Own prose' not in md and '**`<THING>`**' in md
     try:
         app.documentation('docx')
         assert False, 'expected refusal'

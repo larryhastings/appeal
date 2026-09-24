@@ -2705,58 +2705,49 @@ class Appeal:
         deliberately NO command-line switch for this: wire it up
         yourself if you want one.
         """
-        if format in ('gfm', 'commonmark'):
-            from .presentation import to_commonmark, to_github
-            transform = (to_github if format == 'gfm'
-                         else to_commonmark)
-            prog = self._prog()
-            table = self._table()
-            doc = self._program_doc()
-            if not table:
-                # a bare app: the function is the program, and its page is
-                # its own docstring, unless doc= or the class/module
-                # outranks it
-                if doc is None and self._global is not None:
-                    doc = _inspect.getdoc(self._global)
-                return transform(doc or '')
-            parts = [f'# {prog}']
-            if doc:
-                parts.append(doc)
-            for word, fn in table.items():
-                f = getattr(fn, '__func__', fn)
-                if f in (Appeal.help, Appeal.print_version):
-                    continue        # stock commands document
-                                    # themselves in help, not READMEs
-                parts.append(f'## {prog} {word}')
-                d = _inspect.getdoc(fn)
-                if d and d.strip():
-                    parts.append(d)
-            for name, d in self._topics.items():
-                parts.append(f'## {prog} help {name}')
-                parts.append(_inspect.cleandoc(d))
-            return transform('\n\n'.join(parts))
-        if format != 'troff':
+        if format not in ('gfm', 'commonmark', 'troff'):
             raise AppealConfigurationError(
                 f"documentation format {_r(format)} isn't supported "
                 f"(only 'gfm', 'commonmark', and 'troff', for now)")
-        from .presentation import command_set_corpus, man_page, page_corpus
+        from .presentation import (command_set_corpus, man_page,
+                                   markdown_export, page_corpus)
         prog = self._prog()
         version = str(self.version) if self.version is not None else None
         table = self._table()
         if not table:
-            return man_page(prog, page_corpus(self.plan, self._head_plans()),
-                            self._head_usage_markup(), version=version)
+            # a bare app: the function is the program, and its page is
+            # its own (doc= or the class's or module's docstring
+            # outranking its prose, as everywhere)
+            corpus = page_corpus(self.plan, self._head_plans())
+            override = self._program_doc()
+            if override is not None:
+                from .presentation import parse_docstring
+                parsed = parse_docstring(override, '<program documentation>')
+                corpus['summary'] = parsed['summary']
+                corpus['documentation'] = parsed['documentation']
+            if format == 'troff':
+                return man_page(prog, corpus, self._head_usage_markup(),
+                                version=version)
+            return markdown_export(prog, corpus, self._head_usage_markup(),
+                                   format)
         entries = self._listing_entries()
         corpus = command_set_corpus(
             self.global_plan, self._head_plans(), entries,
             doc=self._page_doc(), listing=False,
             topics=self._page_topics())
-        # a subsection per command at EVERY depth, in tree order, each
+        # a section per command at EVERY depth, in tree order, each
         # after its parent (Larry, 2026-09-19): the corpus its help
-        # page renders--a set's listing, a leaf's tables--in troff
+        # page renders--a set's listing, a leaf's tables--in the
+        # dialect asked for
         pages = []
+        stock = (Appeal.help, Appeal.print_version)
         def walk(node, words):
-            for word in node._visible_table():
+            for word, fn in node._visible_table().items():
+                if (format != 'troff'
+                        and getattr(fn, '__func__', fn) in stock):
+                    continue        # stock commands document themselves
+                                    # in help and man, not READMEs
+                                    # (ruled 2026-08-05)
                 child = node._children[word]
                 path = words + (word,)
                 if child._table():
@@ -2772,9 +2763,12 @@ class Appeal:
         from .presentation import topic_corpus
         topics = [(name, topic_corpus(name, doc))
                   for name, doc in self._topics.items()]
-        return man_page(prog, corpus, self._head_usage_markup(),
-                        command_pages=pages, version=version,
-                        topics=topics)
+        if format == 'troff':
+            return man_page(prog, corpus, self._head_usage_markup(),
+                            command_pages=pages, version=version,
+                            topics=topics)
+        return markdown_export(prog, corpus, self._head_usage_markup(),
+                               format, command_pages=pages, topics=topics)
 
     def schema(self, format, version):
         """
