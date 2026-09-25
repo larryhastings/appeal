@@ -8514,7 +8514,7 @@ def test_help_topics():
     app.topic('revisions', 'Shorter.')
     assert run(app, 'help', 'revisions').strip() == 'Shorter.'
     # the name: [a-z][a-z0-9-]*
-    for bad in ('Revisions', '1st', 'rev_isions', 'rev isions', ''):
+    for bad in ('Revisions', '1st', 'rev_isions', 'rev isions', '', 'r\u00e9visions', '\u00e9'):
         try:
             app.topic(bad, 'x')
             assert False, bad

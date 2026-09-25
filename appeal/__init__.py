@@ -50,10 +50,6 @@ BACKWARDS = 'backwards'
 PRECOMMAND = 'precommand'
 
 
-import re as _re
-_TOPIC_NAME = _re.compile(r'[a-z][a-z0-9-]*')
-
-
 def _subject(subject: str = ''):
     # the -h/--help operand, named for the usage line ([<SUBJECT>]);
     # a one-operand converter's docstring documents its operand, so
@@ -2240,7 +2236,12 @@ class Appeal:
         its first paragraph is the summary shown in the listing, the
         rest is the page.  Naming a topic again replaces it.
         """
-        if not _TOPIC_NAME.fullmatch(name):
+        # the name is checked without `re`: importing it costs the
+        # success path ~3 ms (the 2026-09-25 benchmark caught the
+        # module-level import; Appeal's core stays stdlib-light)
+        if not (name and name[0].isascii() and name[0].islower()
+                and all(c.isascii() and (c.islower() or c.isdigit() or c == '-')
+                        for c in name)):
             raise AppealConfigurationError(
                 f"help topic {_r(name)}: a topic's name is lowercase "
                 f"letters, digits, and dashes, starting with a letter")
