@@ -9,8 +9,7 @@
 # exceptions.
 
 import sys
-from . import (quoted, escaped, _r, AppealConfigurationError, ConfigurationError,
-               AppealDataError, DataError, UsageError)
+from . import quoted, escaped, _r, ConfigurationError, DataError, UsageError
 
 
 def convert(converter, text, name):
@@ -69,17 +68,9 @@ class Option:
         raise NotImplementedError
 
 
-MultiOption = Option
-
-
 def is_option(annotation):
     "Is this annotation an Option subclass?"
     return isinstance(annotation, type) and issubclass(annotation, Option)
-
-
-def is_multioption(annotation):
-    "A repeatable option class -- now every Option (StrictOption removed)."
-    return is_option(annotation)
 
 
 def _toy_multisplit_as_pairs(segments, empty):
@@ -163,7 +154,7 @@ def split(*separators, strip=False):
     """
     for separator in separators:
         if not (isinstance(separator, str) and separator):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"split() separators must be nonempty strings, "
                 f"not {_r(separator)}")
 
@@ -195,6 +186,42 @@ def split(*separators, strip=False):
     return split_converter
 
 
+class Validator:
+    """Convert then validate, or validate a value already converted by a reader.
+
+    Subclasses implement validate(value), returning the accepted value (possibly
+    adjusted, e.g. clamped) or raising ValueError. It must not reconvert input.
+    """
+    recipe = True
+
+    def __init__(self, converter):
+        self.converter = converter
+
+    def __call__(self, value):
+        return self.validate(self.converter(value))
+
+    def validate(self, value):
+        raise NotImplementedError
+
+
+class _ChoiceValidator(Validator):
+    __name__ = 'validate'
+
+    def __init__(self, converter, values):
+        super().__init__(converter)
+        self.values = values
+        self.sentence = converter is boolean
+
+    def validate(self, value):
+        if value not in self.values:
+            allowed = ', '.join(repr(v) for v in self.values)
+            raise ValueError(f"must be one of {allowed}")
+        return value
+
+    def completions(self, prefix):
+        return tuple(s for s in map(str, self.values) if s.startswith(prefix))
+
+
 def validate(*values, type=None):
     """
     Creates a converter that only accepts the given values.  The
@@ -202,34 +229,39 @@ def validate(*values, type=None):
     values, which must be homogeneous) and must equal one of them.
     """
     if not values:
-        raise AppealConfigurationError("validate() requires at least one value")
+        raise ConfigurationError("validate() requires at least one value")
     if type is None:
         types = {v.__class__ for v in values}
         if len(types) > 1:
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"validate() called with non-homogeneous values "
                 f"{_r(values)}; pass type= to disambiguate")
         type = values[0].__class__
 
     if type is bool:
-        type = boolean          # the boolean language, never truthiness
-                                # (Astra D09, 2026-09-10)
+        type = boolean          # CLI text uses the boolean language, not truthiness
+    return _ChoiceValidator(type, values)
 
-    def validate_converter(value):
-        value = type(value)
-        if value not in values:
-            allowed = ', '.join(repr(v) for v in values)
-            raise ValueError(f"must be one of {allowed}")
+
+class _RangeValidator(Validator):
+    __name__ = 'validate_range'
+
+    def __init__(self, converter, start, stop, clamp):
+        super().__init__(converter)
+        self.start = start
+        self.stop = stop
+        self.clamp = clamp
+
+    def validate(self, value):
+        if value < self.start:
+            if self.clamp:
+                return self.start
+            raise ValueError(f"must be in range {self.start}..{self.stop}")
+        if value > self.stop:
+            if self.clamp:
+                return self.stop
+            raise ValueError(f"must be in range {self.start}..{self.stop}")
         return value
-    def completions(prefix):
-        # the closed set, offered to tab completion (Larry, 2026-09-10)
-        return tuple(s for s in map(str, values) if s.startswith(prefix))
-    validate_converter.__name__ = 'validate'
-    validate_converter.recipe = True
-    validate_converter.completions = completions
-    if type is boolean:
-        validate_converter.sentence = True      # the language's refusal
-    return validate_converter
 
 
 def validate_range(start, stop=None, *, type=None, clamp=False):
@@ -243,20 +275,7 @@ def validate_range(start, stop=None, *, type=None, clamp=False):
     if type is None:
         type = start.__class__
 
-    def validate_range_converter(value):
-        value = type(value)
-        if value < start:
-            if clamp:
-                return start
-            raise ValueError(f"must be in range {start}..{stop}")
-        if value > stop:
-            if clamp:
-                return stop
-            raise ValueError(f"must be in range {start}..{stop}")
-        return value
-    validate_range_converter.__name__ = 'validate_range'
-    validate_range_converter.recipe = True
-    return validate_range_converter
+    return _RangeValidator(type, start, stop, clamp)
 
 
 _TRUTHY = frozenset(('true', 'yes', 'on', '1'))
@@ -316,7 +335,7 @@ def counter(delta=1, clamp=None):
     nothing numeric assumed when you don't use it.
     """
 
-    class Counter(MultiOption):
+    class Counter(Option):
         recipe = True
 
         def init(self, default):
@@ -452,7 +471,7 @@ def _accumulator_option(types):
     return namespace['option']
 
 
-class accumulator(MultiOption, metaclass=_Subscriptable):
+class accumulator(Option, metaclass=_Subscriptable):
     """
     A repeatable option collecting values into a list.  Subscript
     for types: accumulator[int] collects ints; accumulator[int, str]
@@ -481,7 +500,7 @@ class accumulator(MultiOption, metaclass=_Subscriptable):
         return sub
 
 
-class mapping(MultiOption, metaclass=_Subscriptable):
+class mapping(Option, metaclass=_Subscriptable):
     """
     A repeatable option collecting KEY=VALUE pairs into a dict:
     --define KEY=VALUE.  ONE operand per occurrence, split on the

@@ -763,11 +763,13 @@ converter is called on the value as it is; a wrong type is an
 expected an int, not '1'`).  Text (`read_iterable`, `read_csv`)
 converts through the argv pipeline, since a cell is a string.
 Groups recurse--a group reads a sub-mapping under its
-parameter's name, or (v1's other spelling, for `read_mapping`
-only--not config) flat keys at the same level; a
+parameter's name unless explicitly decorated with `@app.flattened()`.
+That declaration makes structured-data readers use keys at the surrounding
+mapping level instead (not config overlay, which remains nested). There is
+no nested/flat fallback and no merging between the two layouts. A
 sequence-shaped group reads a nested sequence.  Defaults
 fill absent keys (v1 0.6.4 demanded every key: a bug, fixed);
-unrecognized keys raise by name, judged against the whole tree
+unrecognized keys raise by name, judged against the declared mapping level
 (strict=True, ruled 2026-08-29--a deliberate v1 divergence: v1
 ignored extras, which survives as strict=False); missing required
 keys and bad values are `AppealDataError`s carrying the path
@@ -792,12 +794,27 @@ keyword-only parameters and `**kwargs` can't be position-fed and
 are configuration errors.  `read_csv(fn, reader, first_row_map=
 None)` consumes the heading row: without the map, rows feed
 positionally; with it, headings map to parameter names and rows
-feed read_mapping-style.  `app.unnested()` is a v1 compat no-op
-(v2 reads both the nested and flat spellings).  In-process API only: not part of the command-line grammar.
+feed read_mapping-style. `app.flattened()` replaces `app.unnested()`; the old
+name is removed. The declaration is app-local, recorded in the Plan, and used
+by the app's readers and MCP schemas. In-process API only: not part of the
+command-line grammar.
 
 Because a mapping is a tree, sibling branches may each have a
 parameter named `x`--address them with the nested spelling.  The
-flat spelling reads the current level and is for shallow configs.
+explicitly flattened spelling reads the current level. Colliding flattened
+names are configuration errors. An optional flattened converter remains absent
+if none of its fields is supplied; otherwise all its required fields must be
+present. Flattening does not cross an undecorated child boundary or remove the
+sequence boundary around repeated converters.
+
+The validation vocabulary shares the `Validator` protocol. An instance retains
+its underlying `.converter`; `__call__(value)` converts then calls
+`validate(value)`. Subclasses implement `validate` to return the accepted or
+adjusted value, or raise ValueError, without repeating conversion. Both
+`validate(...)` and `validate_range(...)` return Validator instances; Literal
+uses the former. Structured-data readers recognize this base class, apply
+their existing source-aware conversion to `.converter`, then call `.validate`.
+There are no choice-specific or range-specific branches in the reader.
 
 ## Precommands
 
@@ -924,12 +941,12 @@ strict=True)`.  You bind the dict at construction and fill it before
 `process`/`main`, and no `precommand(config=)`.  Merge your layers
 into the one dict yourself.  The mapping's shape mirrors the command
 tree--and the converter tree (Larry, 2026-09-11: **nested only**):
-at each level a **scalar** names an option of THAT plan by parameter
+at each level a **scalar** names a parameter of THAT plan by parameter
 name (at the root, whichever head era owns it--two owning it is a
 `ConfigurationError`); a **mapping under a command word** is that
 command's section, nesting all the way down; and a **mapping under
 the name of a positional parameter whose converter is a group** is
-that group's section, holding the group's own options (and its
+that group's section, holding the group's own parameters (and its
 groups' sections, recursively).  A group's option is never
 addressed from outside its section: `{'first': 1}` for `main(g:
 group)` with `group(*, first=0)` is refused, naming the section
@@ -938,13 +955,18 @@ group behind a `*args` slot can't be addressed at all
 (`ConfigurationError`).  A command word **wins a
 collision** with an option name, always (never decided by the value's
 type); `@app.option(..., config=<key>)` gives the option another key.
-Options only, never positionals.  Precedence is fixed and unknobbed:
+Config also supplies positional parameters by name, including positional-only
+parameters. Argv retains its declared operand positions: it overrides config
+at those destinations, never skips ahead because config supplied a value.
+Unresolved required parameters or positional-only gaps fail before normal
+execution. Omitted Python defaults remain omitted from the actual call.
+Precedence is fixed and unknobbed:
 defaults < config < args, **atomic per option** (an option the args
 mention wins whole; repeatable kinds REPLACE, never append--the
 command line can always subtract); a required option is satisfied by
 config.  Keys are **strict** ("either this is ours, or it isn't"):
-every key must name an option at its level or a command's section; a
-positional argument (anyone's), an option that belongs in another
+every key must name a parameter at its level or a command's section; a
+parameter that belongs in another
 section, a section that isn't a mapping, or an unknown key is a loud
 `AppealDataError` saying which it is (a config file is data of unknown
 provenance--not the command line, so not "usage").  `strict=False`,
@@ -961,14 +983,23 @@ mid-run is the caller's problem, per-run per Processor--the
 app-server case).
 
 Delivery: `_config_vet` walks the mapping alongside the plan in pass
-1, resolving every key to `(rule, value, steps, path)`--`steps` is
-the chain of positional slots from the era's Converter to the
-owner--so a bad key fails before anything runs.  At execute time
-`_config_apply` follows the steps: an owner argv already built gets
-the value assigned; an owner argv never built is built ONCE from one
-mapping holding every value aimed at it, with defaults for the rest;
-argv's value for an option always wins whole, and the config value
-it beats is never converted.  A *scoped* option (one converter in two
+1, resolving input to a `_ConfigSection` tree. Each section retains its
+leaf assignments and its explicitly supplied child sections, including empty
+ones. Before argv scanning, `_config_apply` opens those calls in the Invocation
+tree and installs deferred config values. Argv populates the same tree;
+its value for an option always wins whole, and the config value it beats
+is never converted. After scanning, Invocation.prepare() supplies untouched
+required child calls without calling converters or inserting defaults, then
+validate() checks binding structure without constructing args/kwargs.
+Calling an Invocation also prepares automatically, so explicit preparation is
+optional unless the caller needs structural errors before other work begins.
+Execution resolves temporary arguments and retains the child call objects.
+Invocation has one execution policy: resolve supplied parameters in declaration
+order, expanding *args in element order and then extra keywords in insertion
+order. This is independent of config/mapping insertion order and argv placement.
+The CLI separately validates every argv option occurrence in token order,
+including occurrences whose values are subsequently overwritten.
+A *scoped* option (one converter in two
 sibling windows) is addressed the same way, through its window's
 section: the section IS the position (the 2026-07-09 refusal is
 superseded).

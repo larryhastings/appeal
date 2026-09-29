@@ -13,12 +13,14 @@ A featherweight stand-in for inspect.signature.
 Importing `inspect` costs ~7ms and drags in ~38 modules (dis, tokenize, ast,
 annotationlib, ...).  Appeal only needs a callable's parameters -- their names,
 kinds, defaults, and annotations -- which live right on the code object.  This
-module reads them directly, imports in microseconds, and pulls in nothing.
+module reads them directly, avoiding inspect's dependency chain.
 
 The surface mirrors the slice of inspect Appeal uses: `signature(callable)`
 returns a Signature whose `.parameters` is an ordered name->Parameter dict, and
 `Parameter` carries the kind singletons (POSITIONAL_ONLY, ...) and `empty`.
 """
+
+import math
 
 
 class _Empty:
@@ -405,10 +407,9 @@ class OptionRule:
         Flag         presence stores a value, consumes nothing
         Value        consumes one oparg (last one wins), or several
                      for a multi-parameter converter / tuple[...]
-        Fold         a MultiOption--repeatable, each occurrence folded
+        Fold         an Option--repeatable, each occurrence folded
                      in (counter/accumulator/mapping; list[T] and
-                     dict[K, V] compile to it); FoldOnce: an Option,
-                     at most once
+                     dict[K, V] compile to it)
         Nullary      a zero-argument converter: presence CALLS it
         GroupOption  the option opens a nested Plan (its converter
                      has a grammar of its own)
@@ -516,9 +517,8 @@ class OptionRule:
         if is_option(annotation):
             converters, fold_minimum = Fold.converters_of(
                 annotation, context, allow_defaults=True)
-            variety = Fold if is_multioption(annotation) else FoldOnce
-            return finish(variety(strings, name, converters, default,
-                                  fold_minimum))
+            return finish(Fold(strings, name, converters, default,
+                               fold_minimum))
 
         if (annotation is bool
                 and grammar_default is not inspect.Parameter.empty) or (
@@ -588,7 +588,8 @@ class OptionRule:
                                         metavar, build, overlay)
             else:
                 converters = (str,)
-        elif _is_option_group(annotation):
+        elif (_is_option_group(annotation)
+              or (callable(annotation) and annotation in build.decorations.flattened)):
             # a converter with its own grammar--optional parameters
             # and/or options: the option consumes the group's MINIMUM
             # operands inline; inner optional groups enter only when
@@ -597,6 +598,8 @@ class OptionRule:
             # app's decorations (a converter's @app.option/@app.parameter
             # apply wherever it's used--the README's promise; group options
             # were built undecorated until 2026-09-10, by accident)
+            # Explicit flattening also needs a child Plan: its Python parameter
+            # names, not just a tuple of positional converters, define the input.
             child = build.fresh(overlay).plan(annotation)
             return finish(GroupOption(strings, name, (annotation,), default,
                                       child))
@@ -813,13 +816,6 @@ class Fold(OptionRule):
         return fold_positional
 
 
-class FoldOnce(Fold):
-    "An Option (not a MultiOption): folds at most once."
-    __slots__ = ()
-    kind = 'fold1'
-    conjure = None
-
-
 class Nullary(OptionRule):
     "A zero-argument converter: presence CALLS it (--north -> north())."
     __slots__ = ()
@@ -912,6 +908,19 @@ class Plan:
                   operands (kwonly-no-default) come after any *args
                   slot, mirroring the signature.
     options       OptionRules, in declaration order
+    signature     Python parameters, retaining their cheapsig kinds; bound
+                  self is omitted, and container plans use synthetic elements
+    named_parameters
+                  names stored as declared arguments; excludes the **kwargs
+                  container name, which is itself a legal extra keyword
+    slots_by_name positional child lookup, rebuilt when a Plan is cloned
+    options_by_config_key
+                  cached config-key lookup; first declared option wins
+    positional_parameters, positional_minimum, positional_maximum
+                  Python positional metadata, NOT CLI operand counts; the
+                  maximum is math.inf for *args
+    required_keyword_only
+                  names of Python keyword-only parameters with no default
     minimum,      operand-count arity, folded over the slots
     maximum       (maximum is None for unbounded)
     valid_counts  the EXACT set of operand counts the fill rule
@@ -922,7 +931,11 @@ class Plan:
     unbounded_from
                   that threshold, or None for a bounded plan
     """
-    __slots__ = ('callable', 'name', 'slots', 'options',
+    __slots__ = ('callable', 'name', 'slots', 'options', 'flattened',
+                 '_mapping_fields', '_options_by_config_key',
+                 'signature', 'named_parameters', 'slots_by_name',
+                 'positional_parameters', 'positional_minimum',
+                 'positional_maximum', 'required_keyword_only',
                  'minimum', 'maximum', 'valid_counts', 'unbounded_from',
                  'gated', 'certain', 'var_keyword',
                  'tree_trailing', 'scoped_keys', 'auto_help',
@@ -937,7 +950,7 @@ class Plan:
     constructs = None       # a class command: the env key to stash the
                             # instance it builds under
 
-    def __init__(self, callable, name, slots, options):
+    def __init__(self, callable, name, slots, options, signature=None):
         # whether this command answers -h/--help (the app's help=
         # knob, stamped at build time; False suppresses the
         # automatic help option entirely).
@@ -986,29 +999,94 @@ class Plan:
         # standalone.
         self.node = None
         self.callable = callable
+        self.flattened = False
+        self._mapping_fields = None
         self.name = name
         self.slots = slots
         self.options = options
+        self._options_by_config_key = None
+        self.slots_by_name = {slot.name: slot for slot in slots}
+        self._describe_call(signature)
         self.minimum = self.maximum = None      # analyze() fills these
         self.valid_counts = None
         self.unbounded_from = None
         self.compiled = None    # the backend's class, built once (converter_for)
-        # the era flags (Larry, 2026-09-08), stamped by the app: share
-        # says which neighboring eras recognize this era's options
-        # (FORWARDS into the next, BACKWARDS into the previous, True
-        # both, PRECOMMAND both but only among precommands, False
-        # neither); immediate executes the era before the line is judged
+        # The era flags are stamped by the app: sharing with neighboring
+        # eras, and whether execution precedes reporting structural errors.
         self.share = False
         self.immediate = False
 
-    def __call__(self, args, kwargs, bound):
+    @property
+    def options_by_config_key(self):
+        "Config names for this call, indexed once after option selection."
+        if self._options_by_config_key is None:
+            options = {}
+            for option in self.options:
+                options.setdefault(option.config_key, option)
+            self._options_by_config_key = options
+        return self._options_by_config_key
+
+    @property
+    def mapping_fields(self):
+        "Names accepted at this mapping level, with their parameter paths."
+        if self._mapping_fields is None:
+            fields = {}
+            parameters = [(s, s.repeat) for s in self.slots]
+            parameters.extend((o, False) for o in self.options)
+            for parameter, repeat in parameters:
+                child = parameter.child
+                if (isinstance(child, Plan) and child.flattened and not repeat):
+                    entries = ((name, (parameter.name,) + path)
+                               for name, path in child.mapping_fields.items())
+                else:
+                    entries = ((parameter.name, (parameter.name,)),)
+                for name, path in entries:
+                    if name in fields and fields[name] != path:
+                        raise AppealConfigurationError(
+                            f"flattened mapping key {_r(name)} names both "
+                            f"{_r('.'.join(fields[name]))} and {_r('.'.join(path))}")
+                    fields[name] = path
+            self._mapping_fields = fields
+        return self._mapping_fields
+
+    def _describe_call(self, signature):
+        """Retain Python binding metadata alongside the CLI grammar.
+
+        Container plans describe their elements, not tuple/list's Python
+        constructor signature. Method signatures here omit the bound self.
+        These facts belong to the shared Plan, never to an individual call.
+        """
+        if signature is None:
+            parameters = [Parameter(
+                slot.name, VAR_POSITIONAL if slot.repeat else
+                KEYWORD_ONLY if slot.trailing else POSITIONAL_ONLY,
+                default=empty if slot.default is NO_DEFAULT else slot.default)
+                for slot in self.slots]
+            signature = Signature({p.name: p for p in parameters})
+        self.signature = signature
+        self.named_parameters = frozenset(
+            p.name for p in signature.parameters.values() if p.kind is not VAR_KEYWORD)
+        self.positional_parameters = tuple(
+            p for p in signature.parameters.values()
+            if p.kind in (POSITIONAL_ONLY, POSITIONAL_OR_KEYWORD))
+        self.positional_minimum = sum(
+            p.default is empty for p in self.positional_parameters)
+        self.positional_maximum = (
+            math.inf if any(p.kind is VAR_POSITIONAL
+                            for p in signature.parameters.values())
+            else len(self.positional_parameters))
+        self.required_keyword_only = tuple(
+            p.name for p in signature.parameters.values()
+            if p.kind is KEYWORD_ONLY and p.default is empty)
+
+    def __call__(plan, self, args, kwargs):
         """
         Invoke the callable with the parsed values--the variety's
         calling convention (a method takes its instance, an iterable
-        group builds its container...).  `bound` is the instance a
+        group builds its container...).  `self` is the instance a
         class-as-app constructed, or None.
         """
-        return self.callable(*args, **kwargs)
+        return plan.callable(*args, **kwargs)
 
     @property
     def key(self):
@@ -1516,6 +1594,8 @@ class Plan:
                 doomed.append((owner, option))
         for owner, option in doomed:
             owner.options = [o for o in owner.options if o is not option]
+            owner._options_by_config_key = None
+            owner._mapping_fields = None
         if doomed:
             pairs = self.all_options()
             sites = self.count_sites()
@@ -1622,6 +1702,9 @@ class Plan:
                 ns.child = ns.child.clone()
             slots.append(ns)
         clone.slots = slots
+        clone._mapping_fields = None
+        clone._options_by_config_key = None
+        clone.slots_by_name = {slot.name: slot for slot in slots}
         return clone
 
     def unshare(self, seen):
@@ -1844,7 +1927,7 @@ class Plan:
 
 
 from . import (
-    AppealConfigurationError, Option, accumulator, is_multioption,
+    AppealConfigurationError, Option, accumulator,
     is_option, mapping, verbatim, boolean, escaped, _r,
     )
 
@@ -2232,6 +2315,7 @@ class Decorations:
         self.option_overrides = {}   # callable -> {param: [decls]}
         self.parameter_usage = {}    # callable -> {param: usage}
         self.parameter_doc = {}      # callable -> {param: docstring}
+        self.flattened = set()       # converters explicitly read at parent level
 
     def add_option(self, callable, parameter_name, strings,
                    annotation=inspect.Parameter.empty,
@@ -2704,7 +2788,9 @@ class SignaturePlan(Plan):
             if slot.repeat or (not isinstance(slot.child, Terminal)
                                and any(s.repeat for s in slot.child.slots)):
                 absorbing = True
-        super().__init__(callable, name, slots, options)
+        super().__init__(callable, name, slots, options,
+                         Signature({p.name: p for p in parameters}))
+        self.flattened = callable in decorations.flattened
         self.var_keyword = has_kwargs or None
         # doc= names a parameter this callable has (a converter's
         # docstring to replace, or a leaf operand's documentation)
@@ -2754,8 +2840,8 @@ class MethodPlan(SignaturePlan):
         super().__init__(callable, build, name=name, top=True, skip_first=True)
         self.binds = binds
 
-    def __call__(self, args, kwargs, bound):
-        return self.callable(bound, *args, **kwargs)
+    def __call__(plan, self, args, kwargs):
+        return plan.callable(self, *args, **kwargs)
 
 
 class BoundInnerPlan(ClassPlan):
@@ -2783,8 +2869,8 @@ class BoundInnerPlan(ClassPlan):
         self.constructs = callable.__qualname__
         self.attribute = callable.__qualname__.rpartition('.')[2]
 
-    def __call__(self, args, kwargs, bound):
-        return getattr(bound, self.attribute)(*args, **kwargs)
+    def __call__(plan, self, args, kwargs):
+        return getattr(self, plan.attribute)(*args, **kwargs)
 
 
 class WindowPlan(SignaturePlan):
@@ -2826,8 +2912,8 @@ class IterablePlan(Plan):
     """
     __slots__ = ()
 
-    def __call__(self, args, kwargs, bound):
-        return self.callable(args)
+    def __call__(plan, self, args, kwargs):
+        return plan.callable(args)
 
     @property
     def key(self):
@@ -2950,4 +3036,3 @@ def strip_self_from_signature(signature):
 
 
 _PROMOTE_INF = 1 << 29
-

@@ -2055,7 +2055,7 @@ def test_repeated_options_match_the_ecosystem():
     # (verified 2026-08-16) and the way Larry ruled (2026-07-18,
     # review item 6): a repeated option takes the last occurrence;
     # 0.6.4's "specified more than once" error is gone for plain
-    # options (StrictOption keeps it, tested elsewhere).  The
+    # options. The
     # motivating case is a shell alias baking in a value that the
     # user overrides on the command line.
     import appeal as _appeal
@@ -3704,13 +3704,12 @@ def test_read_mapping():
         assert "'extra'" in str(e), e
     got = read_mapping(basic, {'host': 'h', 'extra': 'junk'}, strict=False)
     assert got == ('h', 8080, 1), got                     # defaults: v2 fix
-    # strict judges against the WHOLE tree: nested and flat spellings
-    # both stay legal, and the refusal names the path
+    # strict judges keys at their declared mapping level.
     def point(x: int, y: int):
         return (x, y)
     def plot(p: point):
         return p
-    assert read_mapping(plot, {'x': 1, 'y': 2}) == (1, 2)          # flat
+    assert read_mapping(plot, {'p': {'x': 1, 'y': 2}}) == (1, 2)
     try:
         read_mapping(plot, {'p': {'x': 1, 'y': 2, 'z': 3}})
         assert False, 'expected AppealDataError'
@@ -3728,12 +3727,15 @@ def test_read_mapping():
         return ('server', host, port)
     def config(name, s: server = None, *, debug=False):
         return ('config', name, s, debug)
-    # both spellings, v1: a sub-mapping under the group's name...
+    # Converters read a sub-mapping under their parameter name.
     got = read_mapping(config, {'name': 'n', 's': {'host': 'h', 'port': 1}})
     assert got == ('config', 'n', ('server', 'h', 1), False), got
-    # ...or flat keys at the same level
-    got = read_mapping(config, {'name': 'n', 'host': 'h', 'port': 1})
-    assert got == ('config', 'n', ('server', 'h', 1), False), got
+    # Undeclared flattening is rejected, not inferred from available keys.
+    try:
+        read_mapping(config, {'name': 'n', 'host': 'h', 'port': 1})
+        assert False, 'expected AppealDataError'
+    except AppealDataError as e:
+        assert "'host'" in str(e), e
     # errors carry the path
     try:
         read_mapping(config, {'name': 'n', 's': {'port': 1}})
@@ -6468,12 +6470,13 @@ def test_two_classes_same_method_name():
         def run(self):
             return 'beta-run'
 
-    assert app.process(['alpha', 'run']).result == 'alpha-run'
+    proc = app.process(['alpha', 'run'])
+    assert proc.result == 'alpha-run'
+    assert proc.instances[-1] == (Alpha.run, None)
     proc = app.process(['beta', 'run'])
     assert proc.result == 'beta-run'
-    # the instances log can't tell WHICH `run` from the bare word,
-    # so it answers None rather than guess wrong
-    assert proc.instances[-1] == (None, None)
+    # The step retains the exact callable, even with a shared command word.
+    assert proc.instances[-1] == (Beta.run, None)
     # each `run` is reached through its own node--no bare-word search,
     # so nothing is ambiguous (Larry, 2026-09-18: one spelling)
     assert app.command('alpha').command('run').plan is not \
@@ -7246,23 +7249,26 @@ def test_precommand_config_strict_knob():
     # section (Larry, 2026-09-11, nested only); a flat key refuses
     # under strict, and is skipped under lenient
     from appeal import build_plan
-    from appeal import _config_vet
+    from appeal import _ConfigSection
     def child(p=0, *, flag=False):
         return (p, flag)
     def scoped_top(a: child = None, b: child = None):
         return (a, b)
     plan = build_plan(scoped_top)
-    placed = _config_vet(plan, frozenset(), {'b': {'flag': True}}, None)
-    assert [(rule.name, raw, [step[1].name for step in steps], where)
-            for rule, raw, steps, where in placed] == \
-        [('flag', True, ['b'], 'b.flag')]
+    placed = _ConfigSection.from_mapping(plan, frozenset(), {'b': {'flag': True}}, None)
+    assert not placed.values
+    slot, section = placed.children[0]
+    assert slot.name == 'b'
+    assert [(rule.name, raw, where) for rule, raw, where in section.values] == \
+        [('flag', True, 'b.flag')]
     try:
-        _config_vet(plan, frozenset(), {'flag': True}, None)
+        _ConfigSection.from_mapping(plan, frozenset(), {'flag': True}, None)
         assert False, 'expected refusal'
     except _appeal.AppealDataError as e:
         assert "put it in the 'a' section" in str(e), e
-    assert _config_vet(plan, frozenset(), {'flag': True}, None,
-                       strict=False) == []
+    ignored = _ConfigSection.from_mapping(
+        plan, frozenset(), {'flag': True}, None, strict=False)
+    assert not ignored.values and not ignored.children
 
 
 def test_precommand_config_bound_dicts():
@@ -7320,7 +7326,7 @@ def test_precommand_config_bound_dicts():
         app2b.process(['go2'])
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
-        assert "'size' is an option of two precommands" in str(e), e
+        assert "'size' is a parameter of two precommands" in str(e), e
 
     # (3) strict keys: a key that isn't anyone's option is a loud error
     app3 = _appeal.Appeal('three', config={'nope': 1})
@@ -8426,6 +8432,26 @@ def test_readme_examples():
     assert not undriven, (
         f'drives target README examples that no longer exist: {undriven}')
     assert driven >= 25, f'only {driven} README drives ran'
+
+
+def test_temporary_compatibility_aliases():
+    import appeal
+    for old, current in (
+        ('MultiOption', 'Option'),
+        ('is_multioption', 'is_option'),
+        ('AppealUsageError', 'UsageError'),
+        ('AppealDataError', 'DataError'),
+        ('AppealConfigurationError', 'ConfigurationError'),
+        ('AppealCommandError', 'CommandError'),
+        ('AppealBaseException', 'AppealError'),
+    ):
+        assert getattr(appeal, old) is getattr(appeal, current)
+    for old, current in (
+        ('global_command', 'precommand'),
+        ('default_command', 'default'),
+        ('parameter', 'argument'),
+    ):
+        assert getattr(appeal.Appeal, old) is getattr(appeal.Appeal, current)
 
 
 def run_tests(run=None):

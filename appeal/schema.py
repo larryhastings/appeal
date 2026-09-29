@@ -128,6 +128,7 @@ def _operand_counts(plan):
 
 def _plan_schema(plan):
     from big.stylesheet import strip_styles
+    plan.mapping_fields       # refuse ambiguous flattened property names
     summary, docs = _docs_for(plan)
     entry = {
         'name': plan.name,
@@ -140,6 +141,8 @@ def _plan_schema(plan):
                     if o.restriction != 'hidden'],
         'operand_counts': _operand_counts(plan),
     }
+    if plan.flattened:
+        entry['flattened'] = True
     return entry
 
 
@@ -153,6 +156,23 @@ def describe(callable):
     """
     plan = callable if isinstance(callable, Plan) else build_plan(callable)
     return _plan_schema(plan)
+
+
+def describe_head(node):
+    "Describe every head era, whether or not a command set follows."
+    from big.stylesheet import strip_styles
+    plans = node._head_plans()
+    if not plans:
+        return None
+    parts = [_plan_schema(plan) for plan in plans]
+    primary = node.global_plan
+    head = next(part.copy() for plan, part in zip(plans, parts)
+                if plan is primary)
+    head['usage'] = strip_styles(' '.join(node._head_usage_units()))
+    head['operands'] = [o for part in parts for o in part['operands']]
+    head['options'] = [o for part in parts for o in part['options']]
+    head['operand_counts'] = _head_counts(plans)
+    return head
 
 
 def describe_set(node):
@@ -183,14 +203,8 @@ def describe_set(node):
         'commands': {word: command_entry(node._children[word])
                      for word in node._visible_table()},
     }
-    head_plans = node._head_plans()
-    if head_plans:
-        head = _plan_schema(node.global_plan)
-        parts = [_plan_schema(p) for p in head_plans]
-        head['usage'] = strip_styles(' '.join(node._head_usage_units()))
-        head['operands'] = [o for part in parts for o in part['operands']]
-        head['options'] = [o for part in parts for o in part['options']]
-        head['operand_counts'] = _head_counts(head_plans)
+    head = describe_head(node)
+    if head is not None:
         entry['global'] = head
     return entry
 
@@ -254,10 +268,8 @@ def _mcp_object_schema(described):
     """
     One plan description as a JSON-Schema object--recursive, so a
     converter group advertises its real structure (the properties
-    read_mapping accepts), not an opaque string.  (read_mapping
-    also accepts a group as a positional sequence, and its keys
-    flat at the parent level; the schema advertises the mapping
-    shape, the roomiest to generate against.)
+    read_mapping accepts), not an opaque string. Explicitly flattened
+    converters contribute properties at their parent's level.
     """
     def group_entry(group):
         # a degenerate single-operand group is TRANSPARENT: schema it
@@ -282,8 +294,33 @@ def _mcp_object_schema(described):
 
     properties = {}
     required = []
+    conditions = []
+
+    def flatten(group, mandatory):
+        child = _mcp_object_schema(group)
+        properties.update(child['properties'])
+        if mandatory:
+            required.extend(child['required'])
+            conditions.extend(child.get('allOf', ()))
+        else:
+            # An omitted optional converter keeps its Python default. Once any
+            # of its fields is supplied, the whole child call must be complete.
+            names = child['properties']
+            if names and (child['required'] or child.get('allOf')):
+                then = {'required': child['required']}
+                if child.get('allOf'):
+                    then['allOf'] = child['allOf']
+                conditions.append({
+                    'if': {'anyOf': [{'required': [name]} for name in names]},
+                    'then': then,
+                })
+
     for operand in described['operands']:
         if 'group' in operand:
+            if operand['group'].get('flattened') and not operand.get('repeat'):
+                flatten(operand['group'], operand.get('required')
+                        or operand.get('trailing'))
+                continue
             entry = group_entry(operand['group'])
             if operand.get('repeat'):
                 entry = {'type': 'array', 'items': entry}
@@ -303,6 +340,9 @@ def _mcp_object_schema(described):
     for option in described['options']:
         kind = option.get('kind')
         if kind == 'group':
+            if option['group'].get('flattened'):
+                flatten(option['group'], option.get('required'))
+                continue
             entry = group_entry(option['group'])
         elif kind in ('flag', 'nullary'):
             # nullary is a value-producing flag: the reader reads it as a
@@ -330,8 +370,10 @@ def _mcp_object_schema(described):
         properties[option['name']] = entry
         if option.get('required'):
             required.append(option['name'])
-    return {'type': 'object', 'properties': properties,
-            'required': required}
+    result = {'type': 'object', 'properties': properties, 'required': required}
+    if conditions:
+        result['allOf'] = conditions
+    return result
 
 
 def mcp_input_schema(plan):

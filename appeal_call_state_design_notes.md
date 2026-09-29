@@ -1,0 +1,558 @@
+# Call-state design working notes
+
+Started September 24, 2026, at 4036e9e. Historical design discussion followed
+by implementation checkpoints; see the last checkpoint for current status.
+This is not the general delta-review report.
+
+## Agreed semantics
+
+- Omitted Python defaults remain omitted from the actual call.
+- Explicit None is a supplied value, not an absence marker.
+- Config supplies partial, named assignments, including positional parameters.
+- Argv retains its declared positional interpretation regardless of config.
+- Argv wins before value conversion and Python call assembly.
+- Prefer args for the contiguous supplied positional prefix. Named values after
+  an omitted default can use kwargs if their Python parameter kind permits it.
+- Config may name positional-only parameters; final delivery is positional.
+- Reject unresolved positional-only gaps instead of injecting default values.
+- Argv and mapping/config input contribute to the same call-state machinery.
+- Preserve deferred conversion, immediate-action precedence, nested-call identity,
+  and existing option occurrence/override semantics.
+
+## Executable specification
+
+appeal_call_state_spec_tests.py uses signature-preserving wrappers to record the
+actual args and kwargs. It tests behavior through existing public APIs without
+mocking a proposed CallState implementation. It is intentionally separate from
+the official suite until the implementation exists. Python 3.8+ is required for
+the positional-only declarations in this design test file.
+
+## Starting implementation (before this work)
+
+- frontend.signature already reads positional-only kinds. SignaturePlan lowers
+  positional-only and positional-or-keyword parameters into Slot objects that
+  no longer retain that distinction. Retain the original parameter metadata at
+  this boundary; do not inspect the callable again at execution.
+- backend.Converter owns args/kwargs plus parsing-related state. The generated
+  register method creates instructions targeting this object. _fill_argument
+  appends defaults, child objects, or deferred value records into args; list
+  lengths also participate in parsing/window bookkeeping.
+- _config_vet resolves names but rejects scalar positional config. _config_apply
+  traverses args by index, applies options directly, or invokes load._read_group
+  separately for a child argv did not instantiate.
+- load._read_group_args and _read_sequence independently build positional lists,
+  add defaults, and convert/invoke children. _read_group calls plan.callable
+  directly rather than the Plan's calling-convention hook.
+- backend.Converter.__call__ finishes its records and invokes Plan(args, kwargs,
+  bound). MethodPlan and BoundInnerPlan already own specialized calling rules.
+
+## Original proposed shape (superseded by the Invocation decision below)
+
+CallState represents one prospective invocation of one Plan. It owns supplied
+parameter assignments, not a prematurely assembled Python args/kwargs pair.
+Its Plan supplies parameter identity, declaration order, kind, defaults, and
+converter metadata. Assignments carry source/provenance and deferred values;
+absence is represented by no assignment. Nested calls are child CallStates,
+created only when input or required-converter policy calls for them.
+
+The existing backend.Converter should evolve toward this role, rather than
+permanently coexist with a second mirror of its args/kwargs. Move parser-only
+progress (counts, windows, reservations) to parser state as necessary. The two
+structures answer different questions: tokens consumed versus parameters supplied.
+
+Input readers address parameters identified by the Plan. CLI option recognition
+retains the selected OptionRule as well as its destination: two spellings may
+have distinct converters or policies while feeding the same Python parameter.
+Config resolves its names against that same metadata and feeds the same state.
+Retain resolved assignments rather than vetting them again at execution.
+
+Responsibilities/method vocabulary, not final API:
+
+- supply(parameter, deferred_value, source): resolve source precedence at the
+  destination. Reuse existing repeatable-option semantics; don't reduce every
+  occurrence to a last-write-wins dictionary assignment.
+- child(parameter): retrieve/create this parameter occurrence's nested call
+  state, so argv and config feed the same eventual invocation.
+- check_complete(): check supplied/omitted structure without invoking converters;
+  diagnose missing required parameters and impossible positional gaps.
+- arguments(): after deferred resolution, emit the longest contiguous supplied
+  positional prefix, allowed later named values, and explicit keyword-only input.
+  Never append a late positional value across a missing earlier parameter.
+- invoke(bound): use the Plan's existing calling-convention hook.
+
+This is one invocation tree, not a parallel grammar tree. Shared Plans may have
+many runtime occurrences, including repeated uses of the same converter.
+
+## Implementation boundaries to investigate next
+
+1. Requiredness currently surfaces during argv filling. Config can now satisfy a
+   missing positional parameter: completeness must be judged on the assembled
+   state, still within structural scanning and before ordinary user code runs.
+   Preserve immediate-action precedence. Do not blanket-ignore scan errors.
+2. Supplied config must not change argv operand positions. Trace command-boundary
+   and repeated-window handling before changing when a missing operand is raised.
+3. A nonempty *args following an omitted fixed parameter cannot be passed without
+   occupying that parameter's position. The no-default-injection rule implies a
+   gap error here too; illustrate and confirm this before encoding new policy.
+4. Explicit decorator default overrides may differ from Python defaults. Preserve
+   their intended semantics; distinguish policy-supplied values from materializing
+   the callable's own default. Consult Larry if the contracts conflict.
+5. Whole-option argv precedence must remain whole-option, even when the option's
+   value is itself a nested call. Do not automatically merge every nested mapping.
+
+First implementation slice: ordinary function calls, defaults/absence and exact
+args/kwargs assembly. Extend the same representation to nested calls; do not leave
+a permanent legacy mapping call-builder alongside it. Broader dispatch refactoring
+and unrelated delta repairs remain subsequent work.
+
+## Implementation checkpoint — September 25, 2026
+
+Larry selected the name Invocation, independent of Converter. Preserve cheapsig
+Signature and kind objects on Plan, with Python positional min/max and required
+keyword-only names alongside; use math.inf for Python's unbounded positional max.
+
+Work starts from b4268b8, preserving Fable's removal of module-level re imports.
+The first slice adds appeal/invocation.py and moves mapping/row final call assembly
+to it. Plan retains the effective Python Signature (bound self excluded) and
+precomputed Python arity metadata. Container Plans have synthetic element
+signatures. No runtime signature inspection is added.
+
+Invocation presently binds RESOLVED values. Deferred records, source-priority
+merging, and the nested per-call tree remain the next slice. The CLI backend's
+Converter/args representation is not migrated yet. Do not mistake this checkpoint
+for completion of the agreed end-to-end overlay design.
+
+Mapping and row readers no longer pass omitted defaults. Positional gaps are
+checked by Invocation, and method/container invocation goes through Plan's hook.
+The official suite includes tests/test_invocation.py (15 tests). The separate
+18-example design suite now passes nine cases; three failures and six errors
+remain in the unmigrated argv/config paths.
+
+Source inspection resolved the decorator-default question: @option(default=...)
+changes option GRAMMAR, not the value passed when the option is absent. Therefore
+no separate default-override input layer was introduced. A regression test checks
+that omission continues to use the Python callable's default.
+
+Validation: official suite passes; import appeal does not load re or inspect.
+A test runs 1,000 independent Invocations against one shared Plan in a thread
+pool. This interpreter has its GIL enabled; no no-GIL certification is claimed.
+
+## Second implementation checkpoint — argv/config migration
+
+The CLI backend now writes named values into Invocation. Converter remains a
+parser frame: its operand-progress count and trailing reservations describe
+scanning, not Python argument-list length. It no longer owns args/kwargs or
+inserts omitted defaults. ArgumentInstruction no longer carries a default it
+would need to insert.
+
+Config keys resolve once, before scanning, to a Slot or OptionRule plus the
+owning positional slots. Config seeds deferred values into the Invocation
+tree; argv replaces those destinations without shifting operand positions.
+Required-option checking consults that same state, not a parallel set of
+rule IDs. Positional child calls share an Invocation whether config or argv
+opens them first. This removes the separate pending-child construction route
+from _config_apply. The head-config owner lookup now includes immediate
+positional parameter names, rather than flattening nested option names.
+
+Python call completeness is checked without invoking converters. Config can
+satisfy missing positional input, including positional-only parameters, but
+cannot slide later values into earlier required positions. Config still cannot
+address *args windows. Repeatable options retain whole-option argv precedence.
+
+The 18 public-API design examples pass. The official suite includes 26
+Invocation/overlay tests, including exact args/kwargs observations, required
+nested input, immediate actions preceding config conversion, repeatable-option
+replacement, and nested precommand config ownership. Old tests that explicitly
+required positional config to fail now test acceptance/argv precedence.
+
+Larry reaffirmed that every argv option occurrence must validate, even when a
+later occurrence replaces its value. The engine's ordered pending records are
+retained separately from Invocation's winning assignments. Existing validate()
+tests still pass; a new test records conversion calls and verifies both valid
+occurrences run, an invalid earlier occurrence fails, and overridden config
+does not run. Config overlay is intentionally different from argv occurrence
+validation.
+
+Remaining boundary: standalone mapping/row readers use Invocation for binding
+but eagerly convert values and call nested converters while reading. Config
+option values also still use those readers when their deferred record resolves.
+This checkpoint does not claim a fully deferred structured-input tree or a
+public MCP Invocation API. The broader dispatch/readability review remains
+later work. No changes were made to big.
+
+## Third implementation checkpoint — structured-input call trees
+
+load._Reader now owns mapping/sequence traversal. Its mapping(), sequence(),
+and child() methods build Invocations and deferred input records without
+calling converters. call() checks the nested binding structure, then finish()
+resolves supplied values and invokes through each Plan. The old independent
+_read_child and _read_group_args routes are gone.
+
+Invocation.resolve_values() understands declared *args/**kwargs entries and
+otherwise treats each parameter as one value. It preserves the reader's
+insertion order (positional children before options), including repeated child
+calls, without giving the binding layer knowledge of mapping or CSV syntax.
+The CLI retains its existing resolution order and every-occurrence validation.
+
+Standalone Option/MultiOption reads build and check all occurrence Invocations
+before constructing/initializing the fold. Each occurrence binds its receiver
+on its own Invocation. Config child-option values use the same reader when
+they survive argv replacement; overridden config remains unexamined.
+
+The official Invocation suite now contains 31 tests. Added checks prove that
+missing later parameters, malformed later child calls, and surplus row items
+do not run earlier converters; successful reads preserve conversion order;
+and malformed fold bindings do not run init().
+
+Scope: binding/structural validation precedes conversion; this is not a
+transactional guarantee for arbitrary converter failures. Atomic option
+payloads (including fold/mapping values) still validate within their deferred
+conversion. Rows execute one at a time, not as an all-or-nothing batch. No
+public Invocation API or no-GIL certification is claimed.
+
+## Fourth checkpoint — review corrections
+
+Two reproduced inconsistencies are fixed: an explicitly empty nested config
+mapping now opens its call, and a config-created call supplies required child
+converters whose own parameters may all have defaults. _ConfigSection now
+retains a tree of explicit sections rather than flattening input into leaf
+assignments and owner paths. Empty sections cannot disappear in that lowering.
+
+Invocation.child() opens one child; supply_required_children() supplies the
+required descendants. Config and structured readers use that same construction
+rule. Requiredness here is intrinsic Python requiredness, not the CLI's promoted
+Slot.required flag. No user converter runs during construction. The structured
+reader preserves conversion order by opening an omitted required child in its
+declared position before preparing descendants.
+
+Invocation._bindings() is the shared validation/binding iterator. check_complete()
+consumes it without assembling Python argument containers, then checks nested
+calls. arguments() collects those bindings only at a call boundary. No stale
+argument-container cache is introduced; validation and assembly still each
+check binding rules against the then-current values.
+
+Verification: the full official suite passes (36 Invocation tests), as do all
+18 design examples. Added tests cover explicit empty config, required defaulted
+descendants, conversion order, CLI promotion versus Python omission, and a
+guard proving check_complete() never calls arguments(). Importing appeal still
+does not import re or inspect. No commits or changes to big were made.
+
+## Interface revision — September 27, 2026
+
+Invocation and DeferredValue now live in backend.py; invocation.py is removed.
+Larry's saved version (including __call__ and method-order edits) is backed up
+at /tmp/appeal_invocation_saved_ARTKj97U/invocation.py. The __call__ spelling and
+public call methods at the end of the class are retained.
+
+Invocation is a dict-like mapping of supplied names to values. Storage is one
+private dictionary; extra keywords are entries alongside declared parameters,
+not a nested public **kwargs-container entry. A keyword matching that container
+name is therefore unambiguous. Plan.named_parameters and slots_by_name support
+binding and child(name) lookup without per-access option-list scans. Plan.clone
+rebuilds its slot index to reference the cloned slots.
+
+Mapping lookup/get/membership never creates values. child(name) explicitly
+opens a nested positional call and refuses to replace a concrete value. Normal
+assignment can replace a child with a concrete value. Repeated child calls are
+supplied as the *args sequence, not via child(). An unknown name without a
+**kwargs sink raises KeyError on assignment. One name denotes one destination;
+assigning it again replaces the previous value rather than manufacturing
+duplicate Python bindings. Every argv occurrence is still independently
+validated by the backend's ordered records.
+
+prepare() supplies missing required child calls and validates. validate()
+does not mutate or convert, returning None or raising a specific DataError.
+__call__ always prepares, including when an earlier explicit prepare succeeded:
+the mapping/descendants remain mutable, and no stale readiness cache is trusted.
+Config no longer eagerly prepares descendants before argv scanning.
+
+resolve_values(), keyword_values(), and the backend option_values() wrapper
+are gone. Execution builds temporary resolved arguments without replacing
+stored deferred records or child Invocations. The initial ordering switch was
+removed in the September 28 correction below. Deferred records may cache their
+individual conversion, but child calls execute again on each call.
+
+All production callers and Invocation tests now use the new interface.
+Historical checkpoint descriptions above document prior iterations, not the
+current API.
+
+The initial MutableMapping inheritance was removed after measurement showed
+roughly 0.8 ms additional import time. Invocation now implements its required
+mapping operations directly, with update/setdefault using __setitem__ so they
+cannot bypass parameter-name checks. Fresh import appeal loads neither
+collections nor collections.abc (and still neither re nor inspect).
+
+## Single execution policy — September 28, 2026
+
+Larry explicitly rejected compatibility with incidental implementation behavior.
+Invocation.__call__ takes no resolver or ordering parameters. It prepares the
+whole call tree, assembles arguments, resolves them in parameter declaration
+order, and calls through the Plan. *args elements retain sequence order; extra
+keywords follow declared parameters in insertion order. arguments() likewise
+no longer has a separate supplied-values mode, which had served the removed
+execution branch.
+
+The reader's finish/call wrappers and the backend's finish dispatcher are gone.
+DeferredValue has a single callable protocol (resolve, then return value), and
+_Fold participates in it instead of requiring special handling by Invocation.
+Config option conversion calls its deferred record or Invocation directly.
+
+Child converter ValueError/TypeError failures become a source-independent
+_ConverterError (DataError). The CLI frame translates that error to UsageError;
+Invocation itself does not choose behavior based on the input source. Root
+command-body exceptions are not mistaken for converter-input errors.
+
+The CLI's separate occurrence queue remains: every option occurrence validates
+in token order, regardless of which value is finally delivered. Tests cover
+that explicit semantic requirement, not a prior implementation's incidental
+keyword-first child execution. The suite now includes 48 Invocation tests,
+including CLI/mapping declaration-order agreement, reversed insertion order,
+variadic inputs, converter error boundaries, and command-body exceptions.
+
+## Approved TODO: full converter signatures for Option.option()
+
+Larry explicitly requests implementing this feature. It is outstanding, not
+an optional suggestion or an accepted limitation of Appeal 1.0.
+
+Custom Option.option() methods must support the normal converter grammar,
+including keyword-only options and annotations that introduce nested converters
+consuming multiple arguments. The current positional-leaf-only restriction in
+Signature.operand_converters / Fold.converters_of is unfinished functionality.
+
+Start by leveraging the existing parser, Plan, and Invocation machinery rather
+than building a parallel implementation. Larry expects reuse to make this a
+small change; implementation scope has not yet been established. Each occurrence
+can have its own call state while sharing the receiving Option instance. Verify
+argument and nested-option ownership across repeated occurrences, invocation
+order, and validation of every occurrence.
+
+Implementation has not started.
+
+## Decision: retain MultiOption temporarily; maintain migration documentation
+
+Larry explicitly approved MultiOption as a temporary alias for Option. Do not
+remove it as part of compatibility cleanup. Announce future removal no sooner
+than one year after the month following the 1.0 release month (October 2026
+release would mean November 2027 at earliest; actual release date is not set
+by this example).
+
+README.draft.md now has an "Upgrading from 0.6.4" section, expanded from the
+existing migration notes. Outstanding: audit the complete 0.6.4 public API
+against 1.0, verify existing migration claims, and document all API changes.
+Keep this section current as individual review decisions are made. Do not
+claim the current inventory is exhaustive. Other compatibility decisions,
+obsolete internal distinctions, config/argv review, and outstanding delta-review
+findings remain on the review queue.
+
+## Decision implemented: explicit flattened mappings
+
+Larry ruled: converter mappings are nested by default, rename unnested() to
+flattened(), and remove the automatic nested-or-flat heuristic. No unnested
+alias is retained. Decorations are app-local; Plan records the declaration and
+caches the accepted mapping names/parameter paths. Readers use that declared
+layout, never fall back based on input shape, and schema generation exposes
+the same flattened properties. App readers now pass their decorations into
+plan construction (including CSV and Option occurrence readers).
+
+Optional flattened calls retain defaults until a field is supplied; once
+supplied, required fields are validated. Required calls may use their own
+Python defaults. Flattening stops at undecorated boundaries; repeated children
+retain their sequence. Conflicting flattened names raise ConfigurationError,
+including with strict=False. strict=False ignores unknown input; it does not
+enable layout guessing. The existing nested-only config-overlay contract and
+CLI syntax remain unchanged.
+
+Migration guidance and the grammar document were updated. Tests cover explicit
+nesting, no per-field fallback, app isolation, partial calls, recursive explicit
+flattening, collisions, keyword-only converters, repeated children, app CSV and
+iterable readers, Option occurrence mappings, and MCP schema/reader agreement.
+
+## Decision implemented: grouped temporary compatibility API
+
+Larry retained global_command under the MultiOption removal policy, explaining
+that his projects rely on these affordances to run under both 0.6.4 and 1.0.
+The existing method aliases and app_class adapter are grouped at the end of
+Appeal; module aliases immediately follow, before backend import. The draft
+migration section documents the group together and states the shared
+release-relative removal policy. No warnings or behavior changes were added.
+unnested remains removed as separately ruled. Converters use canonical names
+internally, permitting the public compatibility names to live in __init__.
+
+Retained: MultiOption, is_multioption, global_command, default_command,
+parameter, app_class, and the five old exception names. Larry subsequently
+approved removal of the unreachable FoldOnce class and selection branch;
+that cleanup is implemented, including obsolete restoration comments.
+Public compatibility aliases remain unchanged. Remaining review queue includes
+full Option.option() signatures (approved feature), config/argv call-state
+tour, the migration inventory audit, and all outstanding delta-review findings.
+
+## Config review: reuse the Plan's parameter lookup
+
+Approved and implemented: _config_vet now uses plan.slots_by_name instead of
+reconstructing the same dictionary on each config-section visit. No semantics
+changed; the Plan remains responsible for this shared lookup.
+
+Approved and implemented: removed the single-caller _config_apply wrapper.
+The caller invokes section.apply directly; its explanatory docstring now lives
+on _ConfigSection.apply, which owns the behavior.
+
+Approved and implemented: Plan.options_by_config_key owns the config-name to
+option lookup, cached on first use after option selection. Config vetting,
+nested-owner diagnostics, and head-era config routing reuse it. First-declared
+option wins, preserving existing semantics. Clones start with an empty cache;
+option-policy removal invalidates it (and the mapping-fields cache). Tests
+cover renamed/shared config keys, cache reuse, cloning, and policy removal.
+
+Approved and implemented: MCP class startup retains _config_vet's resolved
+section, applies it to an Invocation, and executes that call. It no longer
+throws away the resolution and reinterprets config with read_mapping. This
+fixes config= option-name overrides at startup and uses CLI config semantics.
+Regression tests cover renamed keys, omitted defaults, invalid values,
+nested constructor calls, completeness before user-code execution, and the
+MCP entry point. Full suite and 18 design tests pass (52 Invocation tests).
+
+Approved and implemented: MCP method tools reuse their existing Plans instead
+of rebuilding from bound methods. Removed _mcp_bound_plan. Each tool callback
+builds a fresh Invocation tree through the structured-data reader, supplies
+the startup instance as plan_self, and invokes it. Schema generation uses the
+same original Plan. BoundInnerPlan already owns descriptor binding, including
+the original attribute name when a command was renamed.
+
+Tests forbid Plan rebuilding during MCP setup/calls and verify receiver
+identity, retained flattened declarations, separate root and child call states,
+defaults after a previous call, recovery after invalid input, plain function
+tools, and renamed bound-inner-class tools. No argument state lives on the
+shared Plan; the startup receiver remains intentionally shared.
+
+Approved and implemented: _config_vet is now the classmethod
+_ConfigSection.from_mapping. CLI and MCP callers and direct construction tests
+use that name. Recursive construction uses cls(); validation and application
+semantics are unchanged. Full suite and all 18 design tests pass.
+
+Approved and implemented: each _ConfigSection retains strictness at
+construction, including recursively constructed sections. apply(invocation)
+uses that stored policy for deferred config conversion; callers no longer
+repeat it. A regression test covers strict and lenient handling of unknown
+keys inside a deferred option value under a nested config section.
+
+## Delta review E09 resolved: typed validation
+
+Approved and implemented: validate() now produces a small callable _Validated
+record retaining the underlying converter and allowed values. CLI calls parse
+text then check membership. The structured-data reader applies its existing
+source-aware conversion rules to the retained converter, then checks membership,
+without parsing typed booleans as text or converting a value twice. Literal
+uses the same factory, so both spellings receive the repair.
+
+Typed boolean choices now accept True/False and reject strings, integers,
+None, and containers as DataError. Text readers and argv retain the boolean
+language. Tests cover singleton membership, config override precedence,
+validation of overwritten argv occurrences, CSV, iterable input, numeric
+typed-source rules, and one call to custom converters. Both original E09
+reproductions pass, as do the full suite and all 18 call-state design tests.
+
+## Approved Validator base-class design (supersedes _Validated)
+
+Larry rejected both the one-off _Validated reader branch and hiding a protocol
+on function attributes. He approved a public Validator base class: .converter
+retains conversion, __call__ converts then validates, and validate accepts an
+already-converted value and returns the accepted/adjusted value or raises
+ValueError. Implemented with _ChoiceValidator and _RangeValidator, returned by
+the existing validate and validate_range factories. Removed _Validated/check.
+The reader has one isinstance(Validator) path, also usable by user subclasses.
+
+Both factories preserve argument signatures and callable behavior; their
+returned objects are now documented as Validator instances rather than
+functions. Conversion is not duplicated, including composed validators.
+The base contains no boolean special case; validate's factory selects the
+existing boolean text converter, recognized by existing typed-reader rules.
+New tests exercise custom subclasses, both range bounds, clamping, typed and
+text sources, config overrides, and composed validation. Migration and API
+documentation explicitly describe the approved return-type change.
+
+## Delta review E01 resolved: one command Plan per node
+
+Larry approved giving each command node one shared Plan. The node now owns
+its command Plan; help, execution, config lookup, schema and other consumers
+use node.plan, rather than independently caching a Plan on its parent.
+global_plan on a child is the same object. On the root, global_plan reuses
+the matching Plan in the cached head-era sequence instead of rebuilding it.
+Distinct nodes with the same command word retain distinct Plans.
+
+Declaration changes invalidate the whole tree because shared converters can
+appear in unrelated commands. Eager compilation and structural checks run
+again, but default-mapping callbacks run only once. Method ownership is
+established before those callbacks inspect Plans. Changing only a child's
+help-option spellings clears only its help Plan. Invocation state remains
+per-call, not on the shared Plan.
+
+Five regression tests cover identity through help/execution, late option
+changes, same-name commands, shared converter changes, root head identity,
+and repeated structural failure after registration. Both original E01
+reproductions and all 18 call-state design tests pass, along with the full
+suite (60 Invocation tests). The stricter rechecks exposed a draft README
+example missing its parent command's body; the example now declares it.
+
+Still queued: E02/E07 semantic verification; E03, E04, E05, E06; big's E08;
+the execution-loop readability work; full Option.option signatures; and the
+remaining migration inventory. E09 is resolved above. Continue one item at
+a time, without treating this Plan ownership change as resolving those items.
+
+## Delta review E04 resolved: execution log preserves callable identity
+
+Larry approved logging the callable already stored on the execution step.
+_Step.execute now appends self.callable directly; Processor._command_for and
+its tree search are removed. Global/default logging semantics are unchanged.
+A new regression covers a nested command sharing a top-level command's word.
+The existing two-class same-method-name test now verifies the precise method
+in each log, replacing its old expectation of an ambiguous None. The full
+suite, original E04 reproduction, and 18 call-state design tests pass.
+The separate suggestion to simplify step node ownership remains for the
+execution-structure review; this change only fixes logging.
+
+## Delta review E05 resolved: all precommands in completion and schema
+
+Larry approved using the full precommand sequence whether or not subcommands
+follow. Bare-program completion now uses head_completion_table through
+completions_head. Appeal-format schema shares describe_head with describe_set;
+each head Plan is described once, and the selected primary description supplies
+the name/summary. Bare schemas keep their existing top-level shape. MCP's
+single-call projection is unchanged.
+
+_head_plans also includes a callable attached directly with @app (which has
+no precommand registration), preserving that callable's completion while
+including metadata options. The downloader integration expectation now includes
+its formerly omitted --version. New tests cover both command-set and bare
+programs, all options, pending option values, operand completion across eras,
+--, schema operands/counts/usage, and help/version metadata options.
+
+The full suite (63 Invocation tests), both original E05 reproductions, and all
+18 call-state design tests pass. E03's separate greedy operand-count issue is
+still queued; this change reuses the existing head-count calculation.
+
+## Delta review E06 resolved: shared deque input
+
+Larry chose deque from _collections instead of big.types.linked_list after
+measuring import costs. One deque now holds the unclaimed command-line tokens.
+_Line and every era Engine share it; claiming a token removes it. Removed the
+per-era drain/copy/slice/pushback cycle, Engine's argv/pos/end/consumed accounting,
+the extra input list copies in Processor, and the unused snipped PushbackIterator.
+The backend.execute entry point uses the same shared-deque design. Default
+handlers receive a separate deque of synthetic command-path arguments; handler
+discovery's scratch Engine receives an empty deque, not another input copy.
+
+Trailing reservation scans without modifying the input, remembering only the
+last N eligible operand positions in a bounded deque. It skips options and
+their operands, honors -- and verbatim, and stops at unknown options as before.
+It then rotates to and removes selected tokens, restoring the remaining order.
+No saved copy of later commands is retained. Lookahead itself is still necessary
+for trailing operands; this repair does not claim to eliminate all scanning.
+
+Tests verify deque identity across 400 repeated commands with and without
+default mappings, caller input preservation, multiple trailing operands,
+duplicate values, interspersed/attached options, --, and reservation boundaries.
+E06's white-box repro now checks identity instead of summing lengths of what is
+now the same storage. Full suite (65 Invocation tests), updated E06 repro,
+and 18 design tests pass. A nine-sample median warm-run check (no mappings)
+measured 100/1,000/10,000 zero-argument commands at 0.471/4.823/59.319 ms.
+No old-version timing comparison was made. No commits made.

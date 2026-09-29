@@ -2850,9 +2850,9 @@ class ConfigFileReadingTests(AppealTestsBase):
             (33, (True, 'blue')),
             )
 
-    def test_read_mapping_unnested(self):
+    def test_read_mapping_flattened(self):
         app = self.app
-        @app.unnested()
+        @app.flattened()
         def read_b(verbose=False, color='black'):
             return (verbose, color)
         def cfg(a:int, b:read_b):

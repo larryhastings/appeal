@@ -40,7 +40,7 @@ class TestReadMapping(unittest.TestCase):
         def darth_vader(darth, vader):
             return (darth_vader, darth, vader)
 
-        @app.unnested()
+        @app.flattened()
         def platformer(spyro, sparx):
             return (platformer, spyro, sparx)
 
@@ -75,7 +75,7 @@ class TestReadMapping(unittest.TestCase):
         def darth_vader(darth, vader):
             return (darth_vader, darth, vader)
 
-        @app.unnested()
+        @app.flattened()
         def platformer(spyro, sparx):
             return (platformer, spyro, sparx)
 
@@ -236,7 +236,7 @@ class TestReadMapping(unittest.TestCase):
         def darth_vader(darth, vader):
             return (darth_vader, darth, vader)
 
-        @app.unnested()
+        @app.flattened()
         def platformer(spyro, sparx):
             return (platformer, spyro, sparx)
 
@@ -281,7 +281,7 @@ class TestReadMapping(unittest.TestCase):
         def darth_vader(darth, vader):
             return (darth_vader, darth, vader)
 
-        @app.unnested()
+        @app.flattened()
         def platformer(spyro, sparx):
             return (platformer, spyro, sparx)
 
@@ -450,6 +450,390 @@ if dataclass is not None:
 
 else:
     print('TestReadCSV not run on Python 3.6 (the corpus record is a dataclass, 3.7+)')
+
+class TestValidatedInput(unittest.TestCase):
+
+    def test_validator_converts_then_validates_but_validate_does_not_convert(self):
+        events = []
+        def convert(value):
+            events.append(('convert', value))
+            return int(value)
+        class Positive(appeal.Validator):
+            def validate(self, value):
+                events.append(('validate', value))
+                if value <= 0:
+                    raise ValueError('must be positive')
+                return value
+        validator = Positive(convert)
+        self.assertEqual(validator('3'), 3)
+        self.assertEqual(events, [('convert', '3'), ('validate', 3)])
+        events.clear()
+        self.assertEqual(validator.validate(4), 4)
+        self.assertEqual(events, [('validate', 4)])
+        with self.assertRaisesRegex(ValueError, 'must be positive'):
+            validator('0')
+        with self.assertRaises(NotImplementedError):
+            appeal.Validator(int).validate(1)
+
+    def test_custom_validator_uses_shared_reader_protocol(self):
+        class Positive(appeal.Validator):
+            def validate(self, value):
+                if value <= 0:
+                    raise ValueError('must be positive')
+                return value
+        validator = Positive(int)
+        def command(value: validator):
+            return value
+        self.assertEqual(appeal.read_mapping(command, {'value': 3}), 3)
+        for raw in ('3', True, 0):
+            with self.assertRaises(appeal.DataError):
+                appeal.read_mapping(command, {'value': raw})
+        self.assertEqual(appeal.read_iterable(command, [['3']]), [3])
+        app = appeal.Appeal(name='probe')
+        app.command()(command)
+        self.assertEqual(app.process(['command', '3']).result, 3)
+
+    def test_range_validator_contract_and_clamping(self):
+        validator = appeal.validate_range(1, 3)
+        self.assertIsInstance(validator, appeal.Validator)
+        self.assertIsInstance(appeal.validate(1, 2), appeal.Validator)
+        self.assertEqual(validator.__name__, 'validate_range')
+        self.assertEqual(validator('2'), 2)
+        self.assertEqual(validator.validate(1), 1)
+        self.assertEqual(validator.validate(3), 3)
+        for value in (0, 4):
+            with self.assertRaisesRegex(ValueError, 'must be in range 1..3'):
+                validator.validate(value)
+        clamp = appeal.validate_range(1, 3, clamp=True)
+        self.assertEqual(clamp('0'), 1)
+        self.assertEqual(clamp('4'), 3)
+        self.assertEqual(clamp.validate(0), 1)
+        self.assertEqual(clamp.validate(4), 3)
+        self.assertEqual(appeal.validate_range(3)('0'), 0)
+
+    def test_range_validator_typed_and_text_sources(self):
+        for clamp in (False, True):
+            validator = appeal.validate_range(1, 3, clamp=clamp)
+            def command(value: validator):
+                return value
+            self.assertEqual(appeal.read_mapping(command, {'value': 2}), 2)
+            for raw in ('2', True, False, None):
+                with self.assertRaises(appeal.DataError):
+                    appeal.read_mapping(command, {'value': raw})
+            self.assertEqual(appeal.read_iterable(command, [['2']]), [2])
+            if clamp:
+                self.assertEqual(appeal.read_mapping(command, {'value': 10}), 3)
+            else:
+                with self.assertRaises(appeal.DataError):
+                    appeal.read_mapping(command, {'value': 10})
+            config = {'value': 2}
+            app = appeal.Appeal(name='probe', config=config, default_mappings=None)
+            @app.precommand()
+            def configured(*, value: validator = 1):
+                return value
+            self.assertEqual(app.process([]).result, 2)
+            config['value'] = '2'
+            with self.assertRaises(appeal.DataError):
+                app.process([])
+            self.assertEqual(app.process(['--value', '3']).result, 3)
+
+    def test_composed_validators_convert_once_and_run_both_checks(self):
+        events = []
+        def convert(value):
+            events.append(value)
+            return int(value)
+        validator = appeal.validate_range(0, 10,
+            type=appeal.validate(5, 20, type=convert))
+        def command(value: validator):
+            return value
+        self.assertEqual(appeal.read_mapping(command, {'value': 5}), 5)
+        self.assertEqual(events, [5])
+        events.clear()
+        with self.assertRaisesRegex(appeal.DataError, 'must be one of 5, 20'):
+            appeal.read_mapping(command, {'value': 7})
+        self.assertEqual(events, [7])
+        events.clear()
+        with self.assertRaisesRegex(appeal.DataError, 'must be in range 0..10'):
+            appeal.read_mapping(command, {'value': 20})
+        self.assertEqual(events, [20])
+
+    def boolean_choices(self, *values):
+        choices = [appeal.validate(*values),
+                   appeal.validate(*values, type=bool),
+                   appeal.validate(*values, type=appeal.boolean)]
+        try:
+            from typing import Literal
+        except ImportError:
+            pass
+        else:
+            choices.append(Literal[values])
+        return choices
+
+    def test_typed_boolean_choices_in_mappings(self):
+        for annotation in self.boolean_choices(True, False):
+            def command(choice: annotation):
+                return choice
+            for value in (True, False):
+                self.assertIs(appeal.read_mapping(command, {'choice': value}), value)
+            for value in ('true', 'false', 0, 1, None, [], {}):
+                with self.subTest(annotation=annotation, value=value):
+                    with self.assertRaises(appeal.DataError) as error:
+                        appeal.read_mapping(command, {'choice': value})
+                    self.assertEqual(error.exception.param, 'choice')
+
+    def test_boolean_membership_is_checked_after_type(self):
+        for annotation in self.boolean_choices(False):
+            def command(choice: annotation):
+                return choice
+            self.assertIs(appeal.read_mapping(command, {'choice': False}), False)
+            with self.assertRaisesRegex(appeal.DataError, 'must be one of False'):
+                appeal.read_mapping(command, {'choice': True})
+            with self.assertRaisesRegex(appeal.DataError, 'expected True or False'):
+                appeal.read_mapping(command, {'choice': 0})
+
+    def test_boolean_choices_in_config_and_repeated_cli_options(self):
+        for annotation in self.boolean_choices(True, False):
+            config = {'choice': False}
+            app = appeal.Appeal(name='probe', config=config, default_mappings=None)
+            @app.precommand()
+            def command(*, choice: annotation = True):
+                return choice
+            self.assertIs(app.process([]).result, False)
+            self.assertIs(app.process(['--choice', 'yes']).result, True)
+            config['choice'] = 'false'
+            with self.assertRaises(appeal.DataError):
+                app.process([])
+            # An argv override still prevents conversion of losing config.
+            self.assertIs(app.process(['--choice', 'no']).result, False)
+            with self.assertRaises(appeal.UsageError):
+                app.process(['--choice', 'garbage', '--choice', 'false'])
+
+    def test_boolean_choices_in_text_readers(self):
+        for annotation in self.boolean_choices(True, False):
+            def command(choice: annotation):
+                return choice
+            self.assertEqual(appeal.read_iterable(command,
+                [['false'], ['YES'], ['0'], ['on']]), [False, True, False, True])
+            self.assertEqual(appeal.read_csv(command,
+                [['Choice'], ['false'], ['TRUE']],
+                first_row_map={'Choice': 'choice'}), [False, True])
+            with self.assertRaises(appeal.DataError):
+                appeal.read_iterable(command, [['garbage']])
+
+    def test_validation_preserves_other_underlying_converters(self):
+        def command(choice: appeal.validate(1, 2)):
+            return choice
+        self.assertEqual(appeal.read_mapping(command, {'choice': 2}), 2)
+        for value in ('2', True):
+            with self.assertRaises(appeal.DataError):
+                appeal.read_mapping(command, {'choice': value})
+        with self.assertRaisesRegex(appeal.DataError, 'must be one of 1, 2'):
+            appeal.read_mapping(command, {'choice': 3})
+        self.assertEqual(appeal.read_iterable(command, [['2']]), [2])
+        converted = []
+        def uppercase(value):
+            converted.append(value)
+            return value.upper()
+        def custom(choice: appeal.validate('YES', type=uppercase)):
+            return choice
+        self.assertEqual(appeal.read_mapping(custom, {'choice': 'yes'}), 'YES')
+        self.assertEqual(converted, ['yes'])
+
+
+class TestFlattenedMapping(unittest.TestCase):
+
+    def test_nested_by_default_and_no_field_fallback(self):
+        def connect(host, port: int):
+            return host, port
+        def command(connection: connect):
+            return connection
+        app = appeal.Appeal()
+        self.assertEqual(app.read_mapping(command, {
+            'connection': {'host': 'example', 'port': 22}}), ('example', 22))
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, {'host': 'example', 'port': 22})
+        for strict in (True, False):
+            with self.assertRaises(appeal.DataError):
+                app.read_mapping(command, {
+                    'connection': {'host': 'example'}, 'port': 22}, strict=strict)
+
+    def test_flattened_is_explicit_and_app_local(self):
+        app = appeal.Appeal()
+        def connect(host, port: int):
+            return host, port
+        original_attributes = dict(connect.__dict__)
+        self.assertIs(app.flattened()(connect), connect)
+        self.assertEqual(connect.__dict__, original_attributes)
+        def command(connection: connect):
+            return connection
+        flat = {'host': 'example', 'port': 22}
+        nested = {'connection': flat}
+        self.assertEqual(app.read_mapping(command, flat), ('example', 22))
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, nested)
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, dict(flat, connection=flat))
+        other = appeal.Appeal()
+        self.assertEqual(other.read_mapping(command, nested), ('example', 22))
+        with self.assertRaises(appeal.DataError):
+            other.read_mapping(command, flat)
+        with self.assertRaises(appeal.DataError):
+            appeal.read_mapping(command, flat)
+        self.assertFalse(hasattr(app, 'unnested'))
+
+    def test_flattened_optional_and_required_calls(self):
+        app = appeal.Appeal()
+        events = []
+        @app.flattened()
+        def connect(host, port: int = 22):
+            events.append(host)
+            return host, port
+        def command(connection: connect = None):
+            return connection
+        self.assertIsNone(app.read_mapping(command, {}))
+        self.assertEqual(events, [])
+        self.assertEqual(app.read_mapping(command, {'host': 'example'}),
+                         ('example', 22))
+        events.clear()
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, {'port': 23})
+        self.assertEqual(events, [])
+        def required(connection: connect):
+            return connection
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(required, {})
+
+    def test_flattened_required_call_can_use_its_own_defaults(self):
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host='example', port: int = 22):
+            return host, port
+        def command(connection: connect):
+            return connection
+        self.assertEqual(app.read_mapping(command, {}), ('example', 22))
+
+    def test_flattening_stops_at_undecorated_child(self):
+        app = appeal.Appeal()
+        def credentials(user, password):
+            return user, password
+        @app.flattened()
+        def connect(host, auth: credentials):
+            return host, auth
+        def command(connection: connect):
+            return connection
+        self.assertEqual(app.read_mapping(command, {
+            'host': 'example', 'auth': {'user': 'u', 'password': 'p'}}),
+            ('example', ('u', 'p')))
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, {'host': 'example', 'user': 'u', 'password': 'p'})
+        app.flattened()(credentials)
+        self.assertEqual(app.read_mapping(command, {
+            'host': 'example', 'user': 'u', 'password': 'p'}),
+            ('example', ('u', 'p')))
+
+    def test_flattened_name_collisions_are_configuration_errors(self):
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, port: int):
+            return host, port
+        def command(host, connection: connect):
+            return host, connection
+        for strict in (True, False):
+            with self.assertRaisesRegex(appeal.ConfigurationError,
+                                        'flattened mapping key'):
+                app.read_mapping(command, {'host': 'example', 'port': 22},
+                                 strict=strict)
+        def siblings(first: connect, second: connect):
+            return first, second
+        with self.assertRaises(appeal.ConfigurationError):
+            app.read_mapping(siblings, {'host': 'example', 'port': 22})
+
+    def test_flattened_keyword_only_converter(self):
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, *, secure=False):
+            return host, secure
+        def command(*, connection: connect = None):
+            return connection
+        self.assertIsNone(app.read_mapping(command, {}))
+        self.assertEqual(app.read_mapping(command, {'host': 'example', 'secure': True}),
+                         ('example', True))
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, {'connection': {'host': 'example'}})
+
+    def test_repeated_children_keep_their_sequence_boundary(self):
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, port: int):
+            return host, port
+        def command(*connections: connect):
+            return connections
+        self.assertEqual(app.read_mapping(command, {'connections': [
+            {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
+            (('a', 1), ('b', 2)))
+
+    def test_app_readers_preserve_flattened_declarations(self):
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, port: int):
+            return host, port
+        def command(connection: connect):
+            return connection
+        self.assertEqual(app.read_csv(command,
+            [['Host', 'Port'], ['example', '22']],
+            first_row_map={'Host': 'host', 'Port': 'port'}), [('example', 22)])
+        def wrapper(connection: connect):
+            return connection
+        def row(item: wrapper):
+            return item
+        self.assertEqual(app.read_iterable(row,
+            [[{'host': 'example', 'port': 22}]]), [('example', 22)])
+        class Collect(appeal.Option):
+            def init(self, default):
+                self.items = []
+            def option(self, connection: connect):
+                self.items.append(connection)
+            def __call__(self):
+                return self.items
+        self.assertEqual(app.read_mapping(Collect,
+            [{'host': 'example', 'port': 22}]), [('example', 22)])
+
+    def test_mcp_schema_and_reader_agree(self):
+        from appeal.schema import mcp_input_schema
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, port: int):
+            return host, port
+        @app.command()
+        def command(connection: connect):
+            return connection
+        plan = app.command('command').plan
+        schema = mcp_input_schema(plan)
+        self.assertEqual(set(schema['properties']), {'host', 'port'})
+        self.assertEqual(schema['required'], ['host', 'port'])
+        self.assertEqual(appeal.read_mapping(plan, {'host': 'example', 'port': 22}),
+                         ('example', 22))
+        self.assertEqual(app.process(['command', 'example', '22']).result,
+                         ('example', 22))
+        self.assertEqual(plan.clone().mapping_fields, plan.mapping_fields)
+
+    def test_optional_flattened_schema_requires_fields_only_when_present(self):
+        from appeal.schema import mcp_input_schema
+        app = appeal.Appeal()
+        @app.flattened()
+        def connect(host, port: int):
+            return host, port
+        @app.command()
+        def command(*, connection: connect = None):
+            return connection
+        schema = mcp_input_schema(app.command('command').plan)
+        self.assertEqual(set(schema['properties']), {'host', 'port'})
+        self.assertEqual(schema['required'], [])
+        self.assertEqual(schema['allOf'], [{
+            'if': {'anyOf': [{'required': ['host']}, {'required': ['port']}]},
+            'then': {'required': ['host', 'port']},
+        }])
+
 
 def run_tests(run=None):
     (run or test.run)(name='appeal read', module=__name__)

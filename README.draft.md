@@ -536,6 +536,10 @@ no command prints the list of commands. To nest deeper, use the child
 returned by `app.command('name')`:
 
 ```Python
+@app.command()
+def db():
+    pass
+
 db = app.command('db')
 
 @db.command()
@@ -749,7 +753,7 @@ with history. Handy for exploratory tools.
 ## Reading config files
 
 Bind one configuration dict to the app with `Appeal(config=...)`, and
-option values layer under the command line: defaults, then config, then
+parameter values layer under the command line: defaults, then config, then
 argv--argv always wins, whole values at a time. You bind the dict when you
 construct the app and fill it later (Appeal holds the *same* object), so an
 empty dict you `.update()` before `main()` is seen:
@@ -773,17 +777,32 @@ settings.update(read_my_rc_file())
 app.main()
 ```
 
-The dict is shaped like your command tree: a scalar names an option by its
-parameter name (at the top, a global option), and a mapping under a command
-word is that command's section, subcommands nesting inside. Config only ever
-supplies *option* values, never positional arguments, and a key that isn't an
-option at its level (or a command's section) is an error, by name--unless
+The dict is shaped like your command tree: a scalar names a parameter
+(positional or option), and a mapping under a command word is that command's
+section, subcommands nesting inside. A nested positional converter takes a
+mapping under its parameter name. A key that doesn't belong at its level
+is an error, by name--unless
 you pass `Appeal(config=settings, strict=False)`, which takes the keys that
 are and ignores the rest (kind to an existing rc file that also holds non-CLI
 junk, an LRU list, window geometry...). A command word wins a collision with
 an option name; `@app.option(..., config='other_key')` gives the option
 another key. (Appeal reads no file formats itself--you hand it a dict, from
 wherever you like.)
+
+Config can supply only part of a call. For `bruiser(a: int, b: int, c: int)`,
+`{'bruiser': {'c': 50}}` plus `bruiser 10 30` calls `bruiser(10, 30, 50)`.
+Adding `70` on the command line replaces the configured `c`: config never
+shifts the meaning of argv positions. Missing required parameters still fail.
+Config may also address positional-only parameters by name; Appeal delivers
+them positionally. An unresolved gap before a supplied positional-only value
+is an error, not an invitation to insert defaults. Omitted defaults stay
+omitted from the Python call. Config does not address positional `*args`
+windows; repeatable *options* remain supported.
+
+An explicit empty nested mapping is still supplied input: `{'client': {}}`
+opens the `client` converter with no explicit arguments. Required child
+converters are also opened, recursively; optional children and Python defaults
+remain omitted unless supplied.
 
 
 ## Running a command from a dict, a list, or a CSV
@@ -1378,6 +1397,37 @@ The same command, same converters, no command-line string:
 * `app.read_csv(callable, reader, *, first_row_map=None, strict=True)` —
   run it per row of a CSV reader.
 
+Converter fields are nested under their parameter name by default:
+
+```python
+def connect(host, port: int):
+    return host, port
+
+def command(connection: connect):
+    return connection
+
+app.read_mapping(command, {'connection': {'host': 'example', 'port': 22}})
+```
+
+Use `@app.flattened()` on `connect` to require its fields at the surrounding
+level instead:
+
+```python
+app.flattened()(connect)  # equivalent to decorating its definition
+app.read_mapping(command, {'host': 'example', 'port': 22})
+```
+
+There is no fallback between layouts. Flattening applies only where explicitly
+declared; an undecorated converter inside `connect` still has its own nested
+value. Conflicting flattened field names are configuration errors. An optional
+converter keeps its default when none of its fields is supplied; supplying any
+field requires a complete call. Repeated converters remain a sequence of values.
+
+The declaration belongs to this app, not to the function itself. Use the app's
+readers (or pass its built Plan to the module-level readers). MCP input schemas
+reflect the declared layout. CLI parsing is unchanged, and `Appeal(config=...)`
+continues to use nested converter sections.
+
 ### The converter vocabulary
 
 Annotate a parameter with one of these to shape its conversion.
@@ -1395,6 +1445,7 @@ Annotate a parameter with one of these to shape its conversion.
 * `appeal.validate(*values, type=None)` — restrict to a set of legal values.
 * `appeal.validate_range(start, stop=None, *, type=None, clamp=False)` —
   restrict a number to a range (`clamp=True` clamps instead of erroring).
+  Both validation factories return callable `Validator` instances.
 * `appeal.split(*separators, strip=False)` — split one word into several
   values on the given separators.
 * `appeal.file(mode='r', *, buffering=-1, encoding=None, errors=None,
@@ -1405,6 +1456,34 @@ Annotate a parameter with one of these to shape its conversion.
 * `appeal.Option` (alias `appeal.MultiOption`) — the base class for writing
   your own option converters; `is_option()` / `is_multioption()` test an
   annotation.
+
+### Custom validators
+
+Subclass `appeal.Validator` to separate conversion from validation:
+
+```python
+class Positive(appeal.Validator):
+    def validate(self, value):
+        if value <= 0:
+            raise ValueError('must be positive')
+        return value
+
+positive = Positive(int)
+
+def command(count: positive):
+    ...
+```
+
+`positive('3')` converts with its `.converter`, then calls `.validate(3)`.
+Calling `.validate(3)` directly only validates: return the accepted value or
+raise `ValueError`. Validation may return an adjusted value, as range clamping
+does; it must not repeat conversion. `Validator` itself contains no special
+rules for individual types.
+
+Structured-data readers recognize the base class, apply their source-specific
+rules to `.converter`, then call `.validate()`. Thus an integer validator accepts
+`3` from a mapping but rejects `'3'` and `True`; text sources parse `'3'`.
+The built-in `validate()` and `validate_range()` use this same interface.
 
 ### Exceptions
 
@@ -1424,11 +1503,11 @@ All descend from `appeal.AppealError`.
 `AppealDataError`, `AppealCommandError`--exists for precise `except` clauses;
 the four names above are the ones you reach for.)
 
-## Updating from 0.6.4
+## Upgrading from 0.6.4
 
-Most 0.6.4 programs run on 1.0 unchanged--the decorators and signatures mean
-the same things. Here's the short list of what you may have to touch, in
-rough order of how likely it is to bite.
+Appeal 1.0 is a rewrite and does not promise full compatibility with 0.6.4.
+This section collects migration changes; it will be updated as the API review
+settles the remaining decisions.
 
 * **`process()` returns a `Processor` now, not the value.** If you called
   `result = app.process(argv)` for the return value, it's now
@@ -1440,6 +1519,27 @@ rough order of how likely it is to bite.
 * **Custom converters render through `__call__`, not `render()`.** If you
   wrote your own `Option`/`MultiOption` subclass, rename its `render()`
   method to `__call__()`.
+* **`validate()` and `validate_range()` return callable `Validator` instances,
+  not functions.** Their factory arguments and normal annotation/call usage
+  are unchanged. Code depending on function-specific introspection must adapt.
+  Mapping input follows the underlying type's rules: use real numbers and
+  booleans, not their string spellings. Text sources still parse strings.
+* **`Option` now accepts repeated occurrences.** In 0.6.4, `Option` rejected
+  repetition and `MultiOption` accepted it. In 1.0, one instance receives
+  every occurrence through `option()`, and `__call__()` returns its final
+  value. Your implementation decides whether to accumulate or replace values.
+* **`MultiOption` is a temporary alias for `Option`.** Change
+  `class Collect(appeal.MultiOption)` to `class Collect(appeal.Option)`;
+  this name change does not alter 1.0 behavior. See the shared temporary
+  compatibility policy below.
+* **Custom `Option` construction no longer receives `(parameter, appeal)`.**
+  If you overrode that constructor, update it for zero-argument construction.
+  `init(default)` remains the hook for receiving the parameter's default.
+* **`@app.unnested()` is now `@app.flattened()`.** Rename the decorator;
+  the old name is removed. Converter mappings are nested by default, and
+  flattening must be explicitly declared. The rewrite's automatic acceptance
+  of either layout has been removed. Use the decorated app's readers so its
+  declarations apply.
 * **`dict[K, V]` options take one `KEY=VALUE` token per occurrence.** If you
   relied on the older splitting behavior, check your `dict`-typed options.
 * **Configuration errors surface at startup now.** Eager compilation is on
@@ -1454,9 +1554,37 @@ rough order of how likely it is to bite.
 * **Two decorator renames** (old names still work as aliases, so this is
   optional): `global_command` → `precommand`, `default_command` → `default`.
 
-Everything else--`@command`, positional-to-argument and keyword-only-to-
-option mapping, annotations as converters, the `file`/`validate`/`counter`
-vocabulary--is unchanged.
+The migration inventory is still being reviewed; this is not yet an exhaustive
+guarantee about unlisted APIs.
+
+### Temporary compatibility API
+
+These spellings and the class-registration adapter remain available so existing
+applications can work with both 0.6.4 and 1.0 where their other APIs agree.
+New code should use the current spellings.
+
+| Temporary API | Current API |
+| --- | --- |
+| `MultiOption` | `Option` |
+| `is_multioption` | `is_option` |
+| `app.global_command()` | `app.precommand()` |
+| `app.default_command()` | `app.default()` |
+| `app.parameter(...)` | `app.argument(...)` |
+| `app.app_class()` returning two decorators | `app.app()` for the class, `app.command()` for its methods |
+| `AppealUsageError` | `UsageError` |
+| `AppealDataError` | `DataError` |
+| `AppealConfigurationError` | `ConfigurationError` |
+| `AppealCommandError` | `CommandError` |
+| `AppealBaseException` | `AppealError` |
+
+These compatibility affordances will be removed in a future release, **no
+sooner than one year after the month following the 1.0 release month**. For
+example, an October 2026 release would mean removal no sooner than November
+2027. That is an example, not a release-date announcement. Until removal,
+these names continue to work without changing their current behavior.
+
+`unnested()` is not part of this compatibility group: it has been replaced by
+`flattened()` as described above.
 
 ## Changelog
 
@@ -1529,7 +1657,7 @@ completion, and a REPL. The full itemized list:
   under the command line (defaults < config < argv). You bind the dict at
   construction and fill it before `main()` (Appeal holds the same object).
   Its shape mirrors the command tree and the converter tree: scalars are
-  options (typed: an int is an int, never `'4'`), mappings under command
+  parameter values (typed: an int is an int, never `'4'`), mappings under command
   words are sections, and a mapping under a group-converter parameter
   is that group's section. There's no `process(config=)`.
 

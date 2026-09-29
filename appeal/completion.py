@@ -232,6 +232,14 @@ def completions(plan, words, prefix=''):
     return complete_command(completion_table(plan), words, prefix)
 
 
+def completions_head(node, words, prefix=''):
+    "Complete the whole precommand sequence without a following command set."
+    plans = node._head_plans()
+    if not plans:
+        return completions(node.plan, words, prefix)
+    return complete_command(head_completion_table(plans), words, prefix)
+
+
 def completions_set(node, words, prefix=''):
     """
     Completion for a multi-command program, from its root node: the
@@ -662,5 +670,4 @@ def completion_reentry(completer, prog):
     for candidate in completer(before, prefix):
         print(candidate)
     return 0
-
 

@@ -21,6 +21,7 @@ modules = """
     test_coverage
     test_corpus
     test_read
+    test_invocation
 """.strip().split()
 
 # test_39's SUBJECT is 3.9+ annotation spellings; on older Pythons the

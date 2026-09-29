@@ -15,7 +15,7 @@
 #   * v1 internals (SignatureUtilityTests, class-based commands,
 #     processor preparers)
 #   * v1 help/usage text formats (v2 formats differently, on purpose)
-#   * read_csv / unnested / read_iterable strictness differences
+#   * read_csv / flattened / read_iterable strictness differences
 #   * assorted small semantic gaps, one investigation each
 
 import io

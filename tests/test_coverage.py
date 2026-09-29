@@ -967,7 +967,6 @@ def test_config_vet_refusals():
     cases = (
         ({'deep': True}, AppealDataError, "put it in the 'x' section"),
         ({'go': 1}, AppealDataError, 'is a command'),
-        ({'src': 'a'}, AppealDataError, 'positional'),
         ({'dest': 'a'}, AppealDataError, "of 'go'"),
         ({'level': 3}, AppealDataError, "option of 'go'"),
         ({'nowhere': 1}, AppealDataError, "isn't an option"),
@@ -2255,14 +2254,14 @@ def test_man_page_trailing_blank():
 
 def test_read_group_option_and_nesting_shapes():
     from appeal import read_mapping, read_iterable
-    # flat keys reach through TWO levels of grouping
+    # Keys follow both declared nesting levels.
     def one(v: int, w: int = 0):
         return (v, w)
     def outer_g(g: one = None, z: int = 0):
         return (g, z)
     def f(og: outer_g = None):
         return og
-    assert read_mapping(f, {'v': 5}) == ((5, 0), 0)
+    assert read_mapping(f, {'og': {'g': {'v': 5}}}) == ((5, 0), 0)
     # a repeat slot's nonterminal children, position-fed
     def pairfn(a: int, b: int):
         return (a, b)
@@ -4348,6 +4347,7 @@ def test_mcp_class_global_method_tools():
     # method tools dispatch bound (in-process, EOF stdin)
     app = Appeal(name='svc')
     @app.global_command()
+    @app.option('tag', '--tag', config='service_tag')
     class Svc:
         def __init__(self, *, tag=''):
             self.tag = tag
@@ -4365,7 +4365,7 @@ def test_mcp_class_global_method_tools():
     try:
         sys.stdin = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = app.mcp(config={'tag': 'T'})
+            code = app.mcp(config={'service_tag': 'T'})
     finally:
         sys.stdin = old_stdin
     assert code == 0
@@ -5524,7 +5524,7 @@ def test_init_internal_edges():
     def g(x):
         pass
     proc = app.process(['z'])
-    assert proc._command_for(None) is None           # word None -> None
+    assert all(command is None for command, instance in proc.instances)
     # a command node with no body and no children: no callable
     empty = app.command('empty')
     assert empty._command_callable() is None
@@ -7313,7 +7313,8 @@ def test_config_tree():
     # whole program, Appeal(config=), whose shape mirrors the command
     # tree.  At each level a scalar feeds an option by parameter name;
     # a mapping under a command word is that command's section, all
-    # the way down.  Options only.  A command word wins a collision;
+    # the way down.  Positional parameters are also accepted by name.
+    # A command word wins a collision;
     # @app.option(config=) gives the option another key.  One strict
     # knob for the tree.  Precedence unchanged: defaults < config <
     # line, atomic per option.
@@ -7355,13 +7356,14 @@ def test_config_tree():
     assert refused({'deploy': 5}) == \
         "config: 'deploy' is a command; its section must be a mapping, not 5"
     assert refused({'target': 'x'}) == \
-        "config: 'target' is a positional argument of 'deploy'; config supplies only options"
+        "config: 'target' is a positional argument of 'deploy'; put it in the 'deploy' section"
     assert refused({'region': 'eu'}) == \
         "config: 'region' is an option of 'deploy'; put it in the 'deploy' section"
     assert refused({'deploy': {'port': 1}}) == \
         "config: 'port' is an option of 'db'; put it in the 'db' section"
-    assert refused({'deploy': {'target': 'x'}}) == \
-        "config: 'target' is a positional argument; config supplies only options"
+    app.config = {'deploy': {'target': 'x'}}
+    assert run(['deploy']) == [('main', False, 1), ('deploy', 'x', 'us')]
+    assert run(['deploy', 'prod']) == [('main', False, 1), ('deploy', 'prod', 'us')]
     assert refused({'deploy': {'db': 'x'}}) == \
         "config: 'db' is a command; its section must be a mapping, not 'x'"
     # a section for a command the line never names is never vetted

@@ -30,6 +30,7 @@ __version__ = '1.0'
 # ============================================================
 
 import sys
+from _collections import deque
 
 # Appeal REQUIRES big (ruled 2026-08-06; Larry confirmed 2026-09-18) for
 # its help/usage rendering.  NB: this core imports NOTHING from big at
@@ -199,107 +200,11 @@ def did_you_mean(word, candidates, role):
     return f" (did you mean {matches[0]} or {matches[1]}?)"
 
 
-# --8<-- snipped from big.itertools (Larry's): PushbackIterator (verbatim),
+# --8<-- snipped from big.itertools (Larry's):
 # IteratorContext and iterator_context (trimmed to what the dispatcher
 # uses: the class's length/countdown/__repr__ are dropped).  Appeal's
 # runtime never imports big (the success path pays nothing for it), so
-# they live here.  Edit them in big, re-snip here.  PushbackIterator is
-# big's code under big's tests: not measured here.
-class PushbackIterator:                                 # pragma: no cover
-    """
-    Wraps any iterator, letting you push items to be yielded first.
-
-    The PushbackIterator constructor accepts one argument, an iterable.
-    When you iterate over the PushbackIterator instance, it yields values
-    from that iterable.  You may also pass in None, in which case the
-    PushbackIterator is created in an "exhausted" state.
-
-    PushbackIterator also supports a push(o) method, which "pushes"
-    that object onto the iterator.  If any objects have been pushed onto
-    the iterator, they're yielded first, before attempting to yield
-    from the wrapped iterator.  Pushed values are yielded in
-    last-in-first-out order, like a stack.
-
-    Example: you have a pushback iterator J, and you call J.push(3)
-    followed by J.push('x').  The next two times you iterate over
-    J, it will yield 'x', followed by 3.
-
-    When the wrapped iterable is exhausted--or if you passed in None to
-    the constructor--you can still call push to add new items, at which
-    point the PushbackIterator can be iterated over again.
-
-    PushbackIterator also supports a next(default=None) method,
-    like Python's builtin next function, as well as a __bool__ method
-    returning true if the iterator is not exhausted.
-
-    It's explicitly supported to push values that were never yielded by
-    the wrapped iterator.  If you create J = PushbackIterator(range(1, 20)),
-    you may still call J.push(33), or J.push('xyz'), or J.push(None), etc.
-    """
-
-    __slots__ = ('i', 'stack')
-
-    def __init__(self, iterable=None):
-        if (iterable is not None) and (not hasattr(iterable, '__next__')):
-            iterable = iter(iterable)
-        self.i = iterable
-        self.stack = []
-
-    def __iter__(self):
-        return self
-
-    def push(self, o):
-        """
-        Pushes a value into the iterator's internal stack.
-        When a PushbackIterator is iterated over, and there are
-        any pushed values, the top value on the stack will be popped
-        and yielded.  PushbackIterator only yields from the
-        iterator it wraps when this internal stack is empty.
-        """
-        self.stack.append(o)
-
-    def __next__(self):
-        if self.stack:
-            return self.stack.pop()
-        if self.i is not None:
-            try:
-                return next(self.i)
-            except StopIteration:
-                self.i = None
-        raise StopIteration
-
-    def next(self, default=None):
-        """
-        Equivalent to next(PushbackIterator),
-        but won't raise StopIteration.
-        If the iterator is exhausted, returns
-        the "default" argument.
-        """
-        if self.stack:
-            return self.stack.pop()
-        if self.i is not None:
-            try:
-                return next(self.i)
-            except StopIteration:
-                self.i = None
-        return default
-
-    def __bool__(self):
-        if self.stack:
-            return True
-        if self.i is not None:
-            try:
-                o = next(self.i)
-                self.push(o)
-                return True
-            except StopIteration:
-                self.i = None
-        return False
-
-    def __repr__(self):
-        return f"<{self.__class__.__name__} i={self.i} stack={self.stack}>"
-
-
+# they live here.  Edit them in big, re-snip here.
 class IteratorContext:
     "Context object yielded by big.iterator_context."
 
@@ -545,37 +450,15 @@ class CommandError(AppealError):
         self.exit_code = exit_code
 
 
-# the old prefixed names (0.6.4 called them exactly that--"old
-# names"--and kept them as aliases; ruled again 2026-07-25, Larry
-# confirmed 2026-09-19: the unprefixed spellings are canonical,
-# appeal.UsageError; AppealError stays the base, and no child ever
-# gets the prefix back)
-AppealUsageError = UsageError
-AppealDataError = DataError
-AppealConfigurationError = ConfigurationError
-AppealCommandError = CommandError
-AppealBaseException = AppealError
-
-
 # the converter vocabulary (appeal/converters.py) -- the Option protocol,
 # convert(), and the built-in factories.  Eager: it depends only on the
 # exceptions above, so re-exporting here is cycle-free and gives the engine
 # and the public API their names.
 from .converters import (
-    Option, MultiOption, is_option, is_multioption,
+    Option, is_option, Validator,
     split, validate, validate_range, counter, file,
     accumulator, mapping, verbatim, boolean,
     )
-
-
-# v1's name for a repeatable Option--which is now every Option
-
-# NOTE: StrictOption (an Option given AT MOST ONCE, else "specified more than
-# once") was removed 2026-08-22 -- no demonstrable demand, no precedent in
-# argparse/click (both last-wins by default).  To restore: re-add the
-# `class StrictOption(Option)` + `is_strict_option`, make is_multioption exclude
-# it, and set kind='fold1' in build for a strict Option (the fold1 handling
-# downstream is still in place).
 
 
 import os
@@ -916,94 +799,109 @@ def _overview_trailer(node):
     return trailer
 
 
-def _config_vet(plan, table_words, config, command_plan_for,
-                strict=True):
-    """
-    Config's stage 1: resolve a section's keys against its plan
-    (Larry, 2026-09-11: the config mirrors the CONVERTER tree as it
-    mirrors the command tree--nested only, no flat keys).  At a level,
-    a key names an option of that plan (by its config key), or a
-    positional parameter whose converter is a group, whose value is
-    then a mapping addressing THAT group's options, and so on down.
-    Returns [(rule, raw value, path of steps to its owner, dotted
-    path), ...]--the placements _config_apply makes and the required
-    check consults.  Anything else refuses, naming what the key is (a
-    config file is end-user input, so loudness is AppealDataError);
-    strict=False (ruled 2026-08-29, Larry confirmed 2026-09-18: the
-    rc-file-adaptation case)
-    instead SKIPS every key that can't layer: take what's mine, ignore
-    the rest.
-    """
-    from .frontend import Terminal
-    from collections.abc import Mapping
-    out = []
+class _ConfigSection:
+    "Resolved config input for one call, including explicitly empty sections."
 
-    def walk(plan, mapping, steps, path):
-        options = {}
-        for o in plan.options:
-            options.setdefault(o.config_key, o)
-        index = 0
-        slots = {}
-        for slot in plan.slots:
-            here = None if (slot.repeat or index is None) else index
-            if not slot.repeat and index is not None:
-                index += 1
-            if slot.repeat:
-                index = None
-            slots[slot.name] = (slot, here)
-        for key, value in mapping.items():
-            where = f'{path}.{key}' if path else key
-            rule = options.get(key)
-            if rule is not None:
-                out.append((rule, value, steps, where))
-                continue
-            slot, here = slots.get(key, (None, None))
-            if slot is not None and not isinstance(slot.child, Terminal):
-                if not isinstance(value, Mapping):
-                    if not strict:
-                        continue
-                    raise AppealDataError(
-                        f"config: {_r(where)} is a converter group; its "
-                        f"section must be a mapping, not {_r(value)}",
-                        param=key)
-                if here is None:
+    def __init__(self, strict):
+        self.strict = strict
+        self.values = []
+        self.children = []
+
+    def apply(self, invocation):
+        """Seed config in the Invocation tree before argv scanning.
+
+        Create missing child Invocations, not completed child values. Every
+        sibling config key therefore contributes to one eventual call, whether
+        argv visited that child or not. An argv-supplied option wins whole and
+        its losing config value is never converted. False flags remain absent.
+        """
+        from .frontend import Nullary, Slot
+        from .load import ConfigValue
+        for target, raw, path in self.values:
+            positional = isinstance(target, Slot)
+            if target.name in invocation:
+                continue                    # an earlier era already supplied argv
+            if (not positional and raw is False
+                    and (target.is_flag or isinstance(target, Nullary))):
+                continue                    # false flags are absent
+            invocation[target.name] = ConfigValue(target, raw, path, self.strict)
+        for slot, section in self.children:
+            section.apply(invocation.child(slot.name))
+
+    @classmethod
+    def from_mapping(cls, plan, table_words, config, command_plan_for,
+                     strict=True):
+        """
+        Config's stage 1: resolve a section's keys against its plan
+        (Larry, 2026-09-11: the config mirrors the CONVERTER tree as it
+        mirrors the command tree--nested only, no flat keys).  At a level,
+        a key names an option (by its config key) or a positional parameter.
+        Nested converter parameters take mappings addressing their own parameters.
+        Returns a _ConfigSection tree retaining supplied calls and leaf values.
+        Empty sections remain present. Anything else
+        refuses, naming what the key is (a
+        config file is end-user input, so loudness is AppealDataError);
+        strict=False (ruled 2026-08-29, Larry confirmed 2026-09-18: the
+        rc-file-adaptation case)
+        instead SKIPS every key that can't layer: take what's mine, ignore
+        the rest.
+        """
+        from .frontend import Terminal
+        from collections.abc import Mapping
+        def walk(plan, mapping, path):
+            section = cls(strict)
+            for key, value in mapping.items():
+                where = f'{path}.{key}' if path else key
+                rule = plan.options_by_config_key.get(key)
+                if rule is not None:
+                    section.values.append((rule, value, where))
+                    continue
+                slot = plan.slots_by_name.get(key)
+                if slot is not None and slot.repeat:
                     raise AppealConfigurationError(
                         f"config: {_r(where)} is a converter behind a `*args` "
                         f"slot; a mapping can't say which window")
-                walk(slot.child, value, steps + (('slot', slot, here),), where)
-                continue
-            if not strict:
-                continue
-            if slot is not None:
-                raise AppealDataError(
-                    f"config: {_r(where)} is a positional argument; config "
-                    f"supplies only options", param=key)
-            # say where the key actually lives, if anywhere
-            owner = _config_owner_of(plan, key)
-            if owner is not None:
-                raise AppealDataError(
-                    f"config: {_r(key)} is an option of {_r(owner)}; put it "
-                    f"in the {_r(owner)} section", param=key)
-            for word in table_words:
-                try:
-                    p = command_plan_for(word)
-                except Exception:
-                    continue            # a command that can't build is no help
-                if any(s.name == key for s in p.slots):
+                if slot is not None and isinstance(slot.child, Terminal):
+                    section.values.append((slot, value, where))
+                    continue
+                if slot is not None and not isinstance(slot.child, Terminal):
+                    if not isinstance(value, Mapping):
+                        if not strict:
+                            continue
+                        raise AppealDataError(
+                            f"config: {_r(where)} is a converter group; its "
+                            f"section must be a mapping, not {_r(value)}",
+                            param=key)
+                    section.children.append((slot, walk(slot.child, value, where)))
+                    continue
+                if not strict:
+                    continue
+                # say where the key actually lives, if anywhere
+                owner = _config_owner_of(plan, key)
+                if owner is not None:
                     raise AppealDataError(
-                        f"config: {_r(key)} is a positional argument "
-                        f"of {_r(word)}; config supplies only options",
-                        param=key)
-                if any(o.config_key == key
-                       for owner, o in p.all_options()):
-                    raise AppealDataError(
-                        f"config: {_r(key)} is an option of {_r(word)}; "
-                        f"put it in the {_r(word)} section", param=key)
-            raise AppealDataError(
-                f"config: {_r(key)} isn't an option here", param=key)
+                        f"config: {_r(key)} is an option of {_r(owner)}; put it "
+                        f"in the {_r(owner)} section", param=key)
+                for word in table_words:
+                    try:
+                        p = command_plan_for(word)
+                    except Exception:
+                        continue            # a command that can't build is no help
+                    if any(s.name == key for s in p.slots):
+                        raise AppealDataError(
+                            f"config: {_r(key)} is a positional argument "
+                            f"of {_r(word)}; put it in the {_r(word)} section",
+                            param=key)
+                    if any(o.config_key == key
+                           for owner, o in p.all_options()):
+                        raise AppealDataError(
+                            f"config: {_r(key)} is an option of {_r(word)}; "
+                            f"put it in the {_r(word)} section", param=key)
+                raise AppealDataError(
+                    f"config: {_r(key)} isn't an option here", param=key)
+            return section
 
-    walk(plan, config, (), '')
-    return out
+        return walk(plan, config, '')
 
 
 def _config_owner_of(plan, key):
@@ -1016,94 +914,19 @@ def _config_owner_of(plan, key):
     for slot in plan.slots:
         if isinstance(slot.child, Terminal):
             continue
-        if any(o.config_key == key for o in slot.child.options):
+        if key in slot.child.options_by_config_key:
             return slot.name
         deeper = _config_owner_of(slot.child, key)
         if deeper is not None:
             return f'{slot.name}.{deeper}'
     for o in plan.options:
         if o.child is not None:
-            if any(i.config_key == key for i in o.child.options):
+            if key in o.child.options_by_config_key:
                 return o.config_key
             deeper = _config_owner_of(o.child, key)
             if deeper is not None:
                 return f'{o.config_key}.{deeper}'
     return None
-
-
-def _config_apply(conv, table, plan, config, plan_for, strict=True):
-    """
-    Layer a config section onto a parsed converter: defaults < config <
-    argv, atomic per option.  Keys are vetted (_config_vet), which
-    also says where each value goes: the era's converter for its own
-    options; the argv-built nested instance for a nested group's
-    option; else the nearest owner argv never built--which collects
-    every key aimed at it and is built ONCE, from one by-name mapping,
-    by load's reader (Astra D01: rebuilt per key, each build discarded
-    the last).  A value argv already set is never converted (Astra
-    D02).  Nothing is re-serialized as a command line (Astra R02).  A
-    false flag is ABSENT (the documented policy); conversion failures
-    carry 'config:' provenance and name the key.
-    """
-    from .frontend import Nullary
-    from .load import _option_value, _read_group, _read_bool
-    pending = {}            # an owner argv never built -> its mapping
-    for rule, raw, steps, where in _config_vet(plan, frozenset(table), config,
-                                               plan_for, strict):
-        name = rule.name
-        try:
-            holder = conv
-            for k, (kind, node, index) in enumerate(steps):
-                instance = holder.args[index]
-                if isinstance(instance, Converter):
-                    holder = instance               # argv built it: descend
-                    continue
-                # argv didn't build this level: this key joins the mapping
-                # the owner is built from, by name, nested by the rest of
-                # the path; defaults for everything else
-                mapping = {name: raw}
-                for _, later, _ in reversed(steps[k + 1:]):
-                    mapping = {later.name: mapping}
-                entry = pending.setdefault(
-                    (id(holder), id(node)), (holder, node, index, {}))
-                _merge_mapping(entry[3], mapping)
-                break
-            else:
-                if name in holder.kwargs:
-                    continue                        # argv wins, whole: the
-                                                    # config value never converts
-                if rule.is_flag:
-                    if not _read_bool(raw, where):
-                        continue                # false: absent, default stays
-                    holder.kwargs[name] = rule.present
-                elif isinstance(rule, Nullary):
-                    if not _read_bool(raw, where):
-                        continue
-                    holder.kwargs[name] = rule.converters[0]()
-                else:
-                    holder.kwargs[name] = _option_value(rule, raw, where, strict)
-        except (AppealDataError, ValueError, TypeError) as e:
-            # the reader names the innermost parameter it blamed
-            param = e.param if isinstance(e, AppealDataError) else None
-            raise AppealDataError(f"config: {e}",
-                                  param=param or name) from None
-    for holder, node, index, mapping in pending.values():
-        try:
-            built = _read_group(node.child, mapping, node.name, strict)
-        except (AppealDataError, ValueError, TypeError) as e:
-            param = e.param if isinstance(e, AppealDataError) else None
-            raise AppealDataError(f"config: {e}",
-                                  param=param or node.name) from None
-        holder.args[index] = built
-
-
-def _merge_mapping(into, mapping):
-    "Fold a nested by-name mapping into another, deepest keys included."
-    for key, value in mapping.items():
-        if isinstance(value, dict) and isinstance(into.get(key), dict):
-            _merge_mapping(into[key], value)
-        else:
-            into[key] = value
 
 
 def _whole_program():
@@ -1149,11 +972,7 @@ class _Line:
     "One command line's parse in progress: the steps, and the state eras relay."
     __slots__ = ('words', 'steps', 'dashdash', 'bled', 'tried', 'path', 'popped')
     def __init__(self, argv):
-        self.words = PushbackIterator(argv)     # the line's tokens, consumed
-                                        # era by era: an era drains what's
-                                        # left, and pushes back what it
-                                        # declined; a node pushes back a
-                                        # word it can't own, for its parent
+        self.words = deque(argv)        # one shared store of unclaimed tokens
         self.steps = []
         self.path = []                  # the command words dispatched, root
                                         # down: what a misplaced option's
@@ -1254,16 +1073,11 @@ class _Step:
         cls, conv = self.cls, self.conv
         plan = cls.plan
         if plan.binds is not None:              # a method/BIC command: self is
-            conv.bound = env.get(plan.binds)    # its class's instance, built by
+            conv.invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
                                                 # an earlier step
         _warn_deprecated_options(self.proc.invoked)
         if self.kind == 'era':
             try:
-                if self.config:
-                    # a BOUND config mapping: argv parsed already; merge config
-                    # for options argv didn't set, THEN invoke (argv wins, whole)
-                    _config_apply(conv, node._table(), self.plan,
-                                  self.config[0], node._plan_of, self.config[1])
                 self.proc.resolve()             # the merged era's records
                 result = conv()
             except AppealError as e:
@@ -1299,12 +1113,6 @@ class _Step:
             print(f"warning: command {self.word!r} is deprecated",
                   file=_sys.stderr)
         try:
-            if self.config:
-                # the command's config section (Larry, 2026-09-10): argv
-                # parsed already; merge for options argv didn't set
-                child = node._children[self.word]
-                _config_apply(conv, child._table(), plan,
-                              self.config[0], child._plan_of, self.config[1])
             result = self.proc.execute()
         except AppealError as e:
             self.attach_usage(e)
@@ -1312,7 +1120,7 @@ class _Step:
         if plan.constructs is not None:         # a class command: stash instance
             env[plan.constructs] = result
         instance = result if _is_class_command(self.callable) else None
-        holder.instances.append((holder._command_for(self.word), instance))
+        holder.instances.append((self.callable, instance))
         return result
 
 
@@ -1338,7 +1146,6 @@ class Processor:
         self.instances = []
 
     def __call__(self, args):
-        argv = list(args)
         if not self.app.root._lazy:         # eager: build every command's plan
             self.app._compile_all()         # up front (once) so config errors
                                             # surface at startup, not on invoke
@@ -1352,7 +1159,7 @@ class Processor:
         # is raised; else EXECUTE the rest left to right, converting each
         # step's records in token order as it runs (a later conversion
         # error doesn't un-run an earlier command; [[streaming-dispatch]]).
-        line = _Line(list(argv))
+        line = _Line(args)
         steps = line.steps
         problem = None
         try:
@@ -1380,27 +1187,6 @@ class Processor:
     def __repr__(self):
         return (f'<Processor result={self.result!r} '
                 f'({len(self.instances)} commands run)>')
-
-    def _command_for(self, word):
-        """
-        The registered callable behind a word, for the instances
-        log (None: the global).  A bare word naming DIFFERENT
-        callables under different parents is ambiguous from here
-        (the log doesn't carry their parent), so it answers None
-        rather than guess wrong.
-        """
-        if word is None:
-            return None
-        command = self.app._table().get(word)
-        if command is not None:
-            return command
-        matches = {id(fn): fn for name, node in self.app._iter_nodes()
-                   for fn in (node._command_callable(),)
-                   if name == word and fn is not None and node.parent is not self.app}
-        if len(matches) == 1:
-            (fn,) = matches.values()
-            return fn
-        return None
 
 def default_command_mappings(node):
     """
@@ -1573,6 +1359,8 @@ class Appeal:
                 f"not {_r(default_mappings)}")
         self.default_mappings = default_mappings
         self._finalized = False
+        self._finalizing = False
+        self._definitions_dirty = True
         self._precommand_options = {}   # param -> (strings...)
         self._precommand_overrides = {} # param -> (annotation, default) from
                                         # app.option(annotation=, default=)
@@ -1660,26 +1448,25 @@ class Appeal:
     def _init_caches(self):
         # lock-free lazy caches (ruled 2026-08-22, Larry confirmed 2026-09-17: no Lock).  Builds are
         # idempotent (same callable -> equivalent artifact), and dict.setdefault
-        # / attribute assignment are atomic (GIL, and PEP 703 free-threaded), so
+        # installs one winner, so
         # racing first-parses each build and one install wins -- the rest
         # harmlessly discard.  The dict caches are eager-{} so there's no
         # None-then-{} check-and-set to race.
-        self._plans = {}          # {id(node): Plan}, filled per word
-        self._global_plan = None  # scalar
-        self._era_plans = None    # the head eras' plans, built once (the
-                                  # compiled class lives on each plan)
+        self._plans = {}          # this node's command/default/help and head eras
 
     def _invalidate(self):
-        # registration under a node changes every ancestor's
-        # compiled artifacts (they embed the descendants); a
-        # node's own descendants embed nothing of it, so down
-        # the tree nothing staling
-        node = self
-        while node is not None:
+        # The decoration registry is shared, and a converter can occur anywhere
+        # in the program. Invalidate the whole tree, not just the registering
+        # node's ancestors; runtime calls continue to own their existing Plans.
+        root = self.root
+        pending = [root]
+        while pending:
+            node = pending.pop()
             node._plans = {}
-            node._global_plan = None
-            node._era_plans = None
-            node = node.parent
+            node._compiled_all = False
+            pending.extend(node._children.values())
+            pending.extend(node._anonymous)
+        root._definitions_dirty = True
 
     # ------------------------------------------------------------
     # the command tree: registration
@@ -1841,7 +1628,7 @@ class Appeal:
         self.root._finalize()
         if self.parent is None:
             return self.global_plan
-        return self.root._plan_for_node(self, self.name)
+        return self._command_plan()
 
     def _finalize(self):
         """
@@ -1850,20 +1637,31 @@ class Appeal:
         mappings changed afterward are the changer's business.
         """
         root = self.root
-        if root._finalized:
+        if root._finalizing or (root._finalized and not root._definitions_dirty):
             return
-        root._finalized = True      # first: registrations inside
-                                    # must not recurse
-        if root.default_mappings is not None:
-            root.default_mappings(root)
-        root._apply_mapping_requests()
-        # help is on iff something actually mapped it (an option on the
-        # precommand, or a help command)
-        root._help_enabled = bool(root._precommand_options.get('help')
-                                  or 'help' in root._children)
-        root._derive_method_owners()
-        root._refuse_bodyless_parents()
-        root._vet_topics()
+        root._finalizing = True
+        try:
+            # Mapping callbacks inspect Plans too, including method Plans.
+            # Establish their receivers before allowing that inspection.
+            root._method_owner.clear()
+            root._derive_method_owners()
+            if not root._finalized:
+                root._finalized = True   # callbacks run once, including reentry
+                if root.default_mappings is not None:
+                    root.default_mappings(root)
+                root._apply_mapping_requests()
+                # Callbacks may themselves have registered classes or methods.
+                root._method_owner.clear()
+                root._derive_method_owners()
+            # Changes after first use require fresh ownership/structure checks,
+            # but must not rerun the user's default-mapping callbacks.
+            root._help_enabled = bool(root._precommand_options.get('help')
+                                      or 'help' in root._children)
+            root._refuse_bodyless_parents()
+            root._vet_topics()
+            root._definitions_dirty = False
+        finally:
+            root._finalizing = False
 
     def _vet_topics(self):
         """
@@ -1945,7 +1743,7 @@ class Appeal:
         options = options or ('-h', '--help')
         if self.parent is not None:
             self._help_strings = options
-            self._invalidate()
+            self._plans.pop('help', None)
             return
         self._request_mapping('help_options', options)
 
@@ -2070,7 +1868,7 @@ class Appeal:
                 subcommands=node.parent is not None).rstrip('\n')
         else:
             from .presentation import page_corpus
-            plan = root._plan_for_node(node, topic)
+            plan = node.plan
             text = render_help_page(
                 node._head_usage_units(),
                 page_corpus(plan, node._head_plans()),
@@ -2330,7 +2128,6 @@ class Appeal:
             self._invalidate()
             return callable
         return decorator
-    default_command = default           # the old spelling (deprecated)
 
     @property
     def _default_valid(self):
@@ -2389,7 +2186,6 @@ class Appeal:
             self._invalidate()
             return callable
         return decorator
-    global_command = precommand         # transitional alias for the old name
 
     def app(self):
         """
@@ -2589,9 +2385,9 @@ class Appeal:
         this; an empty list means "no opinion" (operand values are
         the shell's business).
         """
-        from .completion import completions, completions_set
+        from .completion import completions_head, completions_set
         if not self._table():
-            return completions(self.plan, words, prefix)
+            return completions_head(self, words, prefix)
         return completions_set(self, words, prefix)
 
     def _overview_text(self, file, suppress=frozenset()):
@@ -2786,7 +2582,7 @@ class Appeal:
         windows--'appeal' is the lossless form.
         """
         from .schema import (_APPEAL_VERSIONS, _MCP_VERSIONS,
-                             describe, describe_set, mcp_input_schema)
+                             describe, describe_head, describe_set, mcp_input_schema)
         table = self._table()
         if format == 'appeal':
             if version not in _APPEAL_VERSIONS:
@@ -2795,7 +2591,7 @@ class Appeal:
                     f"{_r(version)}; this Appeal renders "
                     f"{', '.join(map(repr, _APPEAL_VERSIONS))}")
             if not table:
-                return describe(self.plan)
+                return describe_head(self) or describe(self.plan)
             return describe_set(self)
         if format == 'mcp':
             if version not in _MCP_VERSIONS:
@@ -2813,30 +2609,44 @@ class Appeal:
 
     def read_mapping(self, callable, mapping, *, strict=True):
         "v1's API: call `callable` with values pulled from `mapping`."
-        from .load import read_mapping
+        from .load import read_mapping, _read_fold
+        from .frontend import Plan, build_plan
         self._finalize()
-        return read_mapping(callable, mapping, strict=strict)
+        if is_option(callable):
+            return _read_fold(callable, mapping, strict,
+                              decorations=self.root._decorations)
+        plan = callable if isinstance(callable, Plan) else build_plan(
+            callable, decorations=self.root._decorations)
+        return read_mapping(plan, mapping, strict=strict)
 
     def read_iterable(self, callable, iterable, *, strict=True):
         "v1's API: call `callable` once per row; returns the results."
         from .load import read_iterable
+        from .frontend import Plan, build_plan
         self._finalize()
-        return read_iterable(callable, iterable, strict=strict)
+        plan = callable if isinstance(callable, Plan) else build_plan(
+            callable, decorations=self.root._decorations)
+        return read_iterable(plan, iterable, strict=strict)
 
     def read_csv(self, callable, reader, *, first_row_map=None, strict=True):
         "v1's API: read_iterable for csv.reader input (see read_csv)."
         from .load import read_csv
+        from .frontend import Plan, build_plan
         self._finalize()
-        return read_csv(callable, reader, first_row_map=first_row_map,
+        plan = callable if isinstance(callable, Plan) else build_plan(
+            callable, decorations=self.root._decorations)
+        return read_csv(plan, reader, first_row_map=first_row_map,
                         strict=strict)
 
-    def unnested(self):
+    def flattened(self):
         """
-        v1 compat marker: the decorated converter reads its keys
-        from the enclosing mapping level.  v2 reads both the nested
-        and flat spellings anyway, so this is a no-op.
+        Read this converter's parameters from its enclosing mapping, instead
+        of a nested value under its parameter name. Applies to this app's
+        structured-data readers and schemas; does not change CLI parsing.
         """
         def decorator(callable):
+            self.root._decorations.flattened.add(callable)
+            self._invalidate()
             return callable
         return decorator
 
@@ -2864,29 +2674,6 @@ class Appeal:
             self._invalidate()
             return callable
         return decorator
-
-    parameter = argument    # the older spelling, kept as an alias
-
-    def app_class(self):
-        """
-        v1's class-based-commands API, as a compatibility layer
-        over class-as-app: returns (app_class, command_method).
-        Decorate the class with @app_class() and its methods with
-        @command_method(); the class's __init__ is the global
-        command, Appeal constructs the instance, and the methods
-        late-bind to it--v1's documented contract, new machinery.
-        """
-        def app_class_decorator():
-            def decorator(cls):
-                self.precommand()(cls)
-                return cls
-            return decorator
-        def command_method(name=None):
-            # a method registers exactly like @app.command() in a
-            # class body; adoption claims it when the class runs
-            # through @app_class()
-            return self.command(name)
-        return app_class_decorator, command_method
 
     # ---- first use: build and compile, one command at a time ----
     #
@@ -2962,25 +2749,27 @@ class Appeal:
         "A table word's Plan: the config vet's lookup."
         return self._children[word].plan
 
-    def _plan_for_node(self, node, word):
-        "The node's Plan, cached by NODE (words can repeat)."
-        plan = self._plans.get(id(node))
+    def _command_plan(self):
+        "This node owns the one Plan for its command, regardless of consumer."
+        plan = self._plans.get('command')
         if plan is None:
-            callable = node._command_callable()
+            callable = self._command_callable()
             if callable is None:
                 raise AppealConfigurationError(
-                    f"no command named {_r(word)}")
+                    f"no command named {_r(self.name)}")
             owner = self._method_owner.get(id(callable))
             if owner is None:
                 _refuse_orphan_method(callable)
-            plan = self._build(callable, name=word, method_of=owner)
-            plan.node = node
-            plan.share = FORWARDS if node._node_share else False
-            if node._has_commands and not node._default_valid:
+            plan = self._build(callable,
+                               name=self.name if self.parent is not None else None,
+                               method_of=owner)
+            plan.node = self
+            plan.share = FORWARDS if self._node_share else False
+            if self.parent is not None and self._has_commands and not self._default_valid:
                 # a required subcommand follows the command's operands
                 # (Larry, 2026-09-22): its optionals are promoted
                 _promote_before_required([plan], 0)
-            plan = self._plans.setdefault(id(node), plan)
+            plan = self._plans.setdefault('command', plan)
         return plan
 
     def _default_plan(self):
@@ -3019,16 +2808,16 @@ class Appeal:
         root = self.root
         if root._compiled_all:
             return
-        root._compiled_all = True
         root._finalize()
         for plan in root.global_plans():                # the head eras
             converter_for(plan)
         def visit(node):
             for word, child in list(node._children.items()):
                 if child._command_callable() is not None:
-                    converter_for(node._plan_for_node(child, word))
+                    converter_for(child.plan)
                 visit(child)
         visit(root)
+        root._compiled_all = True
 
     def _page_doc(self):
         """
@@ -3132,7 +2921,7 @@ class Appeal:
             for word, child in node._children.items():
                 if child._command_callable() is None:
                     continue
-                claim(self._plan_for_node(child, word), child._words())
+                claim(child.plan, child._words())
                 walk(child)
         walk(self)
         path = tuple(path)
@@ -3169,7 +2958,12 @@ class Appeal:
         command's own plan.
         """
         if self.parent is None:
-            return self.global_plans()
+            plans = self.global_plans()
+            # A callable attached with @app has no precommand registration,
+            # but still contributes the program's operands and options.
+            if self._global is not None and not self._precommands:
+                return plans + [self._command_plan()]
+            return plans
         return [p for p in (self._help_plan(), self.global_plan)
                 if p is not None]
 
@@ -3281,28 +3075,16 @@ class Appeal:
     @property
     def global_plan(self):
         self._finalize()
-        plan = self._global_plan
-        if plan is None:
-            pre = self._precommand_plan() if self.parent is None else None
-            if self.parent is not None:
-                # a command node's own command: the parent's plan for it,
-                # method owner and all (the integration tests caught a
-                # <SELF> operand in a method command's usage, 2026-09-10)
-                plan = self.parent._plan_for_node(self, self.name)
-            elif self._global is not None:
-                plan = self._build(self._global)
-                plan.node = self
-                plan.pre_plan = pre
-            elif pre is not None:
-                # no global command: the precommand IS the global
-                # plan--its options scan the pre-word segment and
-                # it runs (a no-op when nothing was given) first
-                plan = pre
-            if plan is not None:
-                if self._global_plan is None:
-                    self._global_plan = plan
-                plan = self._global_plan
-        return plan
+        if self.parent is not None:
+            return self._command_plan()
+        plans = self.global_plans()
+        if self._global is not None:
+            for plan in plans:
+                if plan.callable is self._global:
+                    return plan
+            # A bare @app callable has no precommand registration.
+            return self._command_plan()
+        return plans[0] if plans else None
 
     def global_plans(self):
         """
@@ -3315,8 +3097,9 @@ class Appeal:
         option string across the whole head--see _merge_era_options.
         """
         self._finalize()
-        if self._era_plans is not None:
-            return self._era_plans
+        cached = self._plans.get('head')
+        if cached is not None:
+            return cached
         plans = []
         if self.parent is None:
             pre = self._precommand_plan()
@@ -3339,8 +3122,7 @@ class Appeal:
             plans, 0 if (self._has_commands     # ending in a required
                          and not self._default_valid)  # <COMMAND> or not
             else _PROMOTE_INF)
-        self._era_plans = plans
-        return self._era_plans
+        return self._plans.setdefault('head', plans)
 
     def _ordered_precommands(self):
         """
@@ -3544,11 +3326,11 @@ class Appeal:
             root = self.root
             if self.parent is None or not root._help_enabled:
                 return None
-            own = root._plan_for_node(self, self.name)
-            claimed = {s for owner, o in own.all_options() for s in o.strings}
             if self._help_strings is None and self._command_mappings is not None:
                 self._command_mappings(self)     # the node's policy: it calls
                                                  # map_help_options, or doesn't
+            own = self.plan
+            claimed = {s for owner, o in own.all_options() for s in o.strings}
             strings = [s for s in (self._help_strings or ()) if s not in claimed]
             if not strings:
                 return None
@@ -3584,7 +3366,7 @@ class Appeal:
         """
         node = self._children[word]
         callable = self._table()[word]
-        plan = self._plan_for_node(node, word)
+        plan = node.plan
         takes = bool(plan.slots or plan.options)
         eras = [self.Era('command', None if takes else plan,
                          share=FORWARDS if takes else plan.share,
@@ -3603,8 +3385,8 @@ class Appeal:
         """
         Parcel one era's tokens onto its converter, list its step, relay
         what it shares FORWARDS (its options, and the `--` state).  The
-        era takes the rest of the line and gives back what it declined
-        (the next era's tokens, or the command word).  conv/conjured: the head builds its
+        era removes only what it claims, leaving the next era's tokens
+        or command word in place. conv/conjured: the head builds its
         converters and conjure stashes ahead of time, so that `ahead`--
         the next era's (converter, stash), given when this era shares
         BACKWARDS--can have its handlers registered here before this
@@ -3619,8 +3401,7 @@ class Appeal:
         if conv is None:
             conv = cls()
         handlers, dashdash = line.bled or ({}, False)   # shared forwards into here
-        tokens = list(line.words)               # the rest of the line
-        proc = backend.Engine(tokens, conv, table,
+        proc = backend.Engine(line.words, conv, table,
                               dashdash=dashdash, conjured=conjured)
         if era.kind == 'head':
             step = _Step('era', self, cls, conv, proc, plan=era.plan,
@@ -3633,25 +3414,22 @@ class Appeal:
                          word=era.word, callable=era.callable,
                          config=config)
         try:
+            if step.config:
+                # Resolve names once and install deferred config values before
+                # scanning. Argv then writes its ordinary destinations, replacing
+                # config without shifting operand positions or converting losers.
+                owner = self if era.kind == 'head' else self._children[era.word]
+                section = _ConfigSection.from_mapping(
+                    step.plan, frozenset(owner._table()), step.config[0],
+                    owner._plan_of, step.config[1])
+                section.apply(conv.invocation)
             proc.enter(conv)
             proc.seed(handlers)
             if ahead is not None:               # the next era, shared back
                 proc.seed(backend.handlers_of(*ahead))
             proc._loop()
-            supplied = frozenset()
-            if step.config:
-                # config KEY vetting is structural -- fire its refusals
-                # in the scan (the value merge is at execute).  What it
-                # resolved feeds the required check: the RULES the mapping
-                # supplies--never the raw key names (Astra D03, 2026-09-10).
-                # (A required option is never a flag--a required bool takes
-                # an oparg--so a false flag's absence can't be in question.)
-                owner = self if era.kind == 'head' else self._children[era.word]
-                vetted = _config_vet(step.plan, frozenset(owner._table()),
-                                     step.config[0], owner._plan_of,
-                                     step.config[1])
-                supplied = frozenset(id(rule) for rule, *_ in vetted)
-            proc.check_required(supplied)
+            proc.check_required()
+            conv.invocation.prepare()
         except AppealDataError as e:
             if era.kind == 'head':
                 # an era-level error (a bad program-wide option, a config
@@ -3665,8 +3443,6 @@ class Appeal:
             else:
                 step.attach_usage(e)
             raise
-        for tok in reversed(tokens[proc.consumed:]):
-            line.words.push(tok)                # what the era declined
         line.dashdash = proc.force_positional
         line.bled = ((proc.handlers, proc.force_positional) if era.forwards
                      else None)
@@ -3679,7 +3455,7 @@ class Appeal:
         name this node's command words are those commands' sections--a
         command wins a collision with an option, always--and must be
         mappings; everything else is this level's own (options, and
-        whatever _config_vet will refuse).  Returns (own, sections).
+        whatever _ConfigSection.from_mapping will refuse). Returns (own, sections).
         """
         own, sections = {}, {}
         if not mapping:
@@ -3700,7 +3476,7 @@ class Appeal:
     def _head_config(self, own):
         """
         Parcel the root's own config keys onto the head eras' plans:
-        each key to the one plan owning that option (two owning it is
+        each key to the one plan owning that parameter (two owning it is
         a configuration error); a key nobody owns goes to the last
         plan, whose vetting names what it is (or ignores it, lenient).
         Returns {id(plan): mapping}, only for plans given something.
@@ -3708,13 +3484,13 @@ class Appeal:
         plans = self.global_plans()
         owners = {}
         for plan in plans:
-            for _, o in plan.all_options():
-                if o.config_key in own:
-                    other = owners.setdefault(o.config_key, plan)
-                    if other is not plan:
-                        raise AppealConfigurationError(
-                            f"config: {_r(o.config_key)} is an option of two "
-                            f"precommands, {_r(other.name)} and {_r(plan.name)}")
+            keys = plan.options_by_config_key.keys() | plan.slots_by_name.keys()
+            for key in keys & own.keys():
+                other = owners.setdefault(key, plan)
+                if other is not plan:
+                    raise AppealConfigurationError(
+                        f"config: {_r(key)} is a parameter of two "
+                        f"precommands, {_r(other.name)} and {_r(plan.name)}")
         per_plan = {}
         for key, value in own.items():
             plan = owners.get(key)
@@ -3763,7 +3539,8 @@ class Appeal:
                              (mapping, strict) if mapping else None)
 
         dispatched = False              # did a command word of THIS node run?
-        for word in line.words:
+        while line.words:
+            word = line.words.popleft()
             if word == '--' and not line.dashdash:
                 # the first `--` is the marker; every `--` after it is an
                 # ordinary token (Larry, 2026-09-18).  Here, where a
@@ -3775,7 +3552,7 @@ class Appeal:
                 continue
             if word not in table:
                 if not top:
-                    line.words.push(word)       # a parent may own it
+                    line.words.appendleft(word) # a parent may own it
                     line.popped.append(self)    # ...this set tried and passed
                     return dispatched
                 else:
@@ -3822,7 +3599,7 @@ class Appeal:
                 # at the top with nothing to claim it, it's unexpected
                 if not top:
                     return dispatched
-                tok = next(line.words)
+                tok = line.words.popleft()
                 dash = tok.startswith('-') and not line.dashdash
                 deepest = self.root._node_at(line.path)
                 if dash:
@@ -3867,7 +3644,7 @@ class Appeal:
                 # The handler's operands are the command words that reach
                 # this node (Larry, 2026-09-18); none of them is a boundary
                 assert not line.words
-                dproc = backend.Engine(list(self._words()), dconv, ())
+                dproc = backend.Engine(deque(self._words()), dconv, ())
                 dproc.parse()
                 steps.append(_Step('default', self, dcls, dconv, dproc))
         return dispatched
@@ -3900,14 +3677,12 @@ class Appeal:
         """
         Construct-once, the class-as-app half of MCP: the global
         class's __init__ runs at server startup, fed by config
-        under the layering rules (strict keys, global-command
-        options only), and every method tool binds to the one
-        instance.  Returns the instance, or None when the global
-        command isn't a class.  A required __init__ positional has
-        no coverage (config supplies only options), so it refuses
+        under the same layering rules as the CLI. Every method tool binds
+        to that one instance. Returns the instance, or None when the global
+        command isn't a class. Missing required arguments are rejected
         here--at startup, not mid-call.
         """
-        from .load import read_mapping
+        from .backend import Invocation
         table = self._table()
         global_plan = self.global_plan
         if not (table and global_plan is not None
@@ -3918,30 +3693,11 @@ class Appeal:
                     "`__init__` at server startup; this program has "
                     "no class to construct")
             return None
-        _config_vet(global_plan, frozenset(table), config or {},
-                    command_plan_for=self._plan_of)
-        return read_mapping(global_plan, config or {})
-
-    def _mcp_bound_plan(self, word, plan, instance):
-        """
-        The plan a tool call reads through.  A method command
-        rebuilds from the method bound to the startup instance
-        (self is gone from the signature, so read_mapping drives
-        it like any function); everything else reads as-is.
-        """
-        if plan.binds is None:
-            return plan
-        if instance is None:   # pragma: no cover -- method commands
-            # exist only under a class global, whose instance always
-            # constructs at startup; belt and braces
-            raise AppealConfigurationError(
-                f"{_r(word)}: bound to {_r(plan.binds)}, and no startup "
-                f"instance provides it")
-        if plan.constructs is not None:
-            # a bound inner class: construction goes through the
-            # parent instance's attribute (BIC composes)
-            return self._build(getattr(instance, plan.name), name=plan.name)
-        return self._build(plan.callable.__get__(instance), name=plan.name)
+        section = _ConfigSection.from_mapping(
+            global_plan, frozenset(table), config or {}, self._plan_of)
+        invocation = Invocation(global_plan)
+        section.apply(invocation)
+        return invocation()
 
     def mcp(self, *, config=None, version=None):
         """
@@ -3956,7 +3712,7 @@ class Appeal:
         (the layering rules), and method tools dispatch bound.
         Runs until stdin closes.
         """
-        from .load import read_mapping
+        from .load import _Reader
         from .mcp import run_mcp
         from .presentation import summary
         from .schema import mcp_input_schema
@@ -3972,11 +3728,19 @@ class Appeal:
             commands = self._visible_plans()
         tools = {}
         for word, plan in commands.items():
-            bound = self._mcp_bound_plan(word, plan, instance)
+            if plan.binds is not None and instance is None:
+                raise AppealConfigurationError(
+                    f"{_r(word)}: bound to {_r(plan.binds)}, and no startup "
+                    f"instance provides it")
+
+            def invoke(arguments, plan=plan):
+                # The Plan is shared; input and receiver belong to this call.
+                invocation = _Reader(True).mapping(plan, arguments)
+                invocation.plan_self = instance
+                return invocation()
+
             tools[word] = (summary(plan.callable) or '',
-                           mcp_input_schema(bound),
-                           lambda arguments, p=bound:
-                               read_mapping(p, arguments))
+                           mcp_input_schema(plan), invoke)
         return run_mcp(tools, self._prog(),
                        str(version or self.version or '0'))
 
@@ -4088,6 +3852,42 @@ class Appeal:
         """
         from .completion import completion_script
         return completion_script(shell, self._prog())
+
+
+    # Temporary compatibility API. Policy and module aliases immediately below.
+    global_command = precommand
+    default_command = default
+    parameter = argument
+
+    def app_class(self):
+        """Old class registration: returns (app_class, command_method).
+
+        Prefer @app.app() on the class and @app.command() on its methods.
+        """
+        def app_class_decorator():
+            def decorator(cls):
+                self.precommand()(cls)
+                return cls
+            return decorator
+        def command_method(name=None):
+            return self.command(name)
+        return app_class_decorator, command_method
+
+
+# Temporary compatibility API for existing applications. Keep these names
+# together with the method aliases above and document them together in
+# README.draft.md, "Upgrading from 0.6.4".
+# Removal is permitted no sooner than one year after the month following the
+# Appeal 1.0 release month: October 2026 would mean November 2027 at earliest.
+# This is a release-relative policy, not an announcement of the release date.
+# unnested() is deliberately NOT retained; use explicit flattened() instead.
+MultiOption = Option
+is_multioption = is_option
+AppealUsageError = UsageError
+AppealDataError = DataError
+AppealConfigurationError = ConfigurationError
+AppealCommandError = CommandError
+AppealBaseException = AppealError
 
 
 # the back end (appeal/backend.py): the Plan consumer -- build_converters

@@ -689,7 +689,7 @@ def test_downloader_shaped_program():
     # `--` before a dash-leading operand, did-you-mean for an option,
     # the wrapped usage trailer
     app = check(dl_program, DL)
-    assert app.complete([], '-') == ['--help', '--out', '--quality', '--quiet', '--retries', '-h', '-o', '-q', '-r']
+    assert app.complete([], '-') == ['--help', '--out', '--quality', '--quiet', '--retries', '--version', '-h', '-o', '-q', '-r']
     assert app.complete(['u', '--quality'], '') == ['best', 'worst']
     assert app.complete(['u', '--quality'], 'w') == ['worst']
     described = app.schema('appeal', '1.0')

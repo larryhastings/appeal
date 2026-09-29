@@ -1,0 +1,1130 @@
+"""Python binding semantics, independent of command-line operand parsing."""
+
+import functools
+import math
+import sys
+import unittest
+
+from big import test
+from big.builtin import load
+load('appeal')
+
+import appeal
+from appeal import frontend
+from appeal.backend import Invocation
+
+
+def observe(function):
+    @functools.wraps(function)
+    def observed(*args, **kwargs):
+        observed.calls.append((args, kwargs))
+        return function(*args, **kwargs)
+    observed.calls = []
+    return observed
+
+
+class InvocationTests(unittest.TestCase):
+    def test_dispatch_consumes_one_shared_deque(self):
+        from _collections import deque
+        from unittest.mock import patch
+        from appeal import backend
+        for mappings in (None, appeal.default_global_mappings):
+            app = appeal.Appeal(name='tool', repeat=True,
+                                default_mappings=mappings)
+            @app.command()
+            def go():
+                pass
+            engines = []
+            original = backend.Engine.__init__
+            def record(engine, words, *args, **kwargs):
+                original(engine, words, *args, **kwargs)
+                self.assertIsInstance(words, deque)
+                self.assertIs(engine.words, words)
+                engines.append(engine)
+            argv = ['go'] * 400
+            with patch.object(backend.Engine, '__init__', record):
+                proc = app.process(argv)
+            self.assertEqual(sum(fn is go for fn, instance in proc.instances), 400)
+            self.assertEqual(argv, ['go'] * 400)  # caller's input is untouched
+            self.assertTrue(engines)
+            words = engines[0].words
+            self.assertFalse(words)
+            self.assertTrue(all(engine.words is words for engine in engines))
+
+    def test_trailing_reservation_preserves_unclaimed_token_order(self):
+        from _collections import deque
+        from appeal.backend import Engine, converter_for
+        def sources(*items):
+            return items
+        def copy(src: sources, dst, log, *, output='', verbose=False):
+            return src, dst, log, output, verbose
+        cls = converter_for(frontend.build_plan(copy))
+        for argv, result in (
+            (['same', 'same', '--output', 'not-a-destination', 'dest',
+              '--verbose', 'log'],
+             (('same', 'same'), 'dest', 'log', 'not-a-destination', True)),
+            (['a', '-v', 'dest', '-oout', 'log'],
+             (('a',), 'dest', 'log', 'out', True)),
+            (['a', '--', '-dest', '--log'],
+             (('a',), '-dest', '--log', '', False)),
+        ):
+            with self.subTest(argv=argv):
+                words = deque(argv)
+                engine = Engine(words, cls())
+                engine.parse()
+                self.assertEqual(engine.execute(), result)
+                self.assertFalse(words)
+        # Reservation stops at an unknown option without taking that option
+        # or its following words. Exercise reservation alone: a full parse
+        # would correctly reject the unknown option inside the sources group.
+        words = deque(['a', 'dest', '--verbose', 'log', '--unknown', 'later'])
+        converter = cls()
+        engine = Engine(words, converter)
+        engine.enter(converter)
+        self.assertEqual(converter.reserve, ['dest', 'log'])
+        self.assertEqual(list(words), ['a', '--verbose', '--unknown', 'later'])
+
+    def test_completion_and_schema_include_all_precommands(self):
+        color = appeal.validate('red', 'green')
+        size = appeal.validate('small', 'large')
+        for with_commands in (False, True):
+            with self.subTest(with_commands=with_commands):
+                app = appeal.Appeal(name='tool', default_mappings=None)
+                @app.precommand()
+                def first(shade: color, *, alpha=False, paint: color = 'red'):
+                    pass
+                @app.precommand()
+                def second(scale: size, *, beta=False):
+                    pass
+                if with_commands:
+                    @app.command()
+                    def go():
+                        pass
+                self.assertEqual(app.complete([], '--'),
+                                 ['--alpha', '--beta', '--paint'])
+                self.assertEqual(app.complete(['--paint'], 'g'), ['green'])
+                self.assertEqual(app.complete([], 'r'), ['red'])
+                self.assertEqual(app.complete(['red'], 's'), ['small'])
+                self.assertEqual(app.complete(['--'], '--'), [])
+                self.assertEqual(app.complete(['red', 'small'], ''),
+                                 ['go'] if with_commands else [])
+                schema = app.schema('appeal', '1.0')
+                if with_commands:
+                    schema = schema['global']
+                self.assertEqual([o['name'] for o in schema['options']],
+                                 ['alpha', 'paint', 'beta'])
+                self.assertEqual([o['name'] for o in schema['operands']],
+                                 ['shade', 'scale'])
+                self.assertEqual(schema['operand_counts'],
+                                 {'minimum': 2, 'maximum': 2, 'valid': [2]})
+                self.assertIn('--alpha', schema['usage'])
+                self.assertIn('--beta', schema['usage'])
+                argv = ['--alpha', '--beta', 'red', 'small']
+                app.process(argv + (['go'] if with_commands else []))
+
+    def test_bare_metadata_options_are_in_completion_and_schema(self):
+        app = appeal.Appeal(name='tool', version='1.0')
+        @app.precommand()
+        def command(*, verbose=False):
+            pass
+        self.assertEqual(app.complete([], '--'),
+                         ['--help', '--verbose', '--version'])
+        schema = app.schema('appeal', '1.0')
+        strings = [s for option in schema['options'] for s in option['strings']]
+        self.assertIn('--help', strings)
+        self.assertIn('--version', strings)
+        self.assertIn('--verbose', strings)
+
+    def test_execution_log_retains_selected_callable(self):
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.command()
+        def status():
+            return 'root'
+        @app.command()
+        def branch():
+            pass
+        @app.command('branch').command('status')
+        def nested_status():
+            return 'nested'
+        proc = app.process(['branch', 'status'])
+        self.assertEqual(proc.result, 'nested')
+        self.assertEqual(proc.instances, [(branch, None), (nested_status, None)])
+        proc = app.process(['status'])
+        self.assertEqual(proc.result, 'root')
+        self.assertEqual(proc.instances, [(status, None)])
+
+    def test_command_plan_is_shared_by_help_and_execution(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        app = appeal.Appeal(name='tool')
+        @app.command()
+        def branch():
+            pass
+        node = app.command('branch')
+        @node.command()
+        def leaf(*, value=0):
+            return value
+        leaf_node = node.command('leaf')
+        plan = leaf_node.plan
+        self.assertIs(plan, leaf_node.global_plan)
+        with contextlib.redirect_stdout(io.StringIO()):
+            app.help('branch', 'leaf')
+        self.assertIs(plan, leaf_node.plan)
+        app._compile_all()
+        with patch.object(leaf_node, '_build', side_effect=AssertionError('rebuilt')):
+            self.assertEqual(app.process(['branch', 'leaf', '--value', '4']).result, 4)
+        app.option('value', '--new')(leaf)
+        self.assertIsNot(plan, leaf_node.plan)
+        self.assertIs(leaf_node.plan, leaf_node.global_plan)
+        self.assertEqual(app.process(['branch', 'leaf', '--new', '5']).result, 5)
+
+    def test_same_command_word_in_different_branches_has_its_own_plan(self):
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        nodes = []
+        for word in ('left', 'right'):
+            def branch():
+                pass
+            app.command(word)(branch)
+            node = app.command(word)
+            def leaf(value: int):
+                return value
+            node.command('leaf')(leaf)
+            nodes.append(node.command('leaf'))
+        self.assertIsNot(nodes[0].plan, nodes[1].plan)
+        for node in nodes:
+            self.assertIs(node.plan.node, node)
+            self.assertIs(node.plan, node.global_plan)
+
+    def test_shared_converter_decoration_invalidates_all_command_plans(self):
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        def settings(*, value=0):
+            return value
+        @app.command()
+        def left(config: settings):
+            return config
+        @app.command()
+        def right(config: settings):
+            return config
+        nodes = [app.command('left'), app.command('right')]
+        old = [node.plan for node in nodes]
+        app.option('value', '--new')(settings)
+        for node, previous in zip(nodes, old):
+            self.assertIsNot(node.plan, previous)
+            self.assertEqual(app.process([node.name, '--new', '8']).result, 8)
+
+    def test_global_view_reuses_precommand_plan(self):
+        app = appeal.Appeal(name='tool')
+        @app.precommand()
+        def first(*, verbose=False):
+            pass
+        @app.precommand()
+        def last(*, count=0):
+            pass
+        plan = app.global_plan
+        self.assertIs(plan, next(p for p in app.global_plans() if p.callable is last))
+        self.assertIs(app.plan, plan)
+        metadata_only = appeal.Appeal(name='metadata')
+        self.assertIs(metadata_only.global_plan, metadata_only.global_plans()[0])
+
+    def test_registration_rechecks_structure_without_rerunning_default_mappings(self):
+        calls = []
+        def mappings(app):
+            calls.append(app)
+        app = appeal.Appeal(name='tool', default_mappings=mappings)
+        @app.command()
+        def okay():
+            return 1
+        self.assertEqual(app.process(['okay']).result, 1)
+        @app.command('missing').command()
+        def leaf():
+            pass
+        for attempt in range(2):
+            with self.assertRaisesRegex(appeal.ConfigurationError, 'no body'):
+                app.process(['okay'])
+            self.assertFalse(app._compiled_all)
+        @app.command('missing')
+        def missing():
+            pass
+        self.assertEqual(app.process(['okay']).result, 1)
+        self.assertEqual(calls, [app])
+
+    def test_config_section_retains_strictness_for_deferred_child_values(self):
+        from appeal import _ConfigSection
+        def settings(value: int = 0, *, enabled=False):
+            return value, enabled
+        def nested(*, config: settings = None):
+            return config
+        def command(child: nested):
+            return child
+        plan = frontend.build_plan(command)
+        data = {'child': {'config': {'value': 5, 'unknown': 'ignored'}}}
+        for strict in (True, False):
+            section = _ConfigSection.from_mapping(
+                plan, (), data, None, strict=strict)
+            self.assertIs(section.strict, strict)
+            self.assertIs(section.children[0][1].strict, strict)
+            invocation = Invocation(plan)
+            section.apply(invocation)
+            if strict:
+                with self.assertRaises(appeal.DataError):
+                    invocation()
+            else:
+                self.assertEqual(invocation(), (5, False))
+
+    def test_mcp_calls_reuse_plans_and_have_independent_invocations(self):
+        from unittest.mock import patch
+        from appeal.load import _Reader
+        app = appeal.Appeal(name='service')
+        instances = []
+        @app.flattened()
+        def details(level: int, label='normal'):
+            return level, label
+        @app.app()
+        class Service:
+            def __init__(self):
+                instances.append(self)
+            @app.command()
+            def status(self, detail: details = None):
+                return self, detail
+        @app.command()
+        def plain(value: int):
+            return value
+        plans = app._visible_plans()
+        app.global_plan  # finish startup compilation before forbidding rebuilds
+        invocations = []
+        original_mapping = _Reader.mapping
+        def record(reader, plan, *args, **kwargs):
+            invocation = original_mapping(reader, plan, *args, **kwargs)
+            if plan is plans['status']:
+                invocations.append(invocation)
+            return invocation
+        def serve(tools, name, version):
+            schema = tools['status'][1]
+            self.assertNotIn('self', schema['properties'])
+            self.assertEqual(set(schema['properties']), {'level', 'label'})
+            call = tools['status'][2]
+            self.assertEqual(call({'level': 2}), (instances[0], (2, 'normal')))
+            self.assertEqual(call({}), (instances[0], None))
+            with self.assertRaises(appeal.DataError):
+                call({'label': 'missing level'})
+            self.assertEqual(call({'level': 3}), (instances[0], (3, 'normal')))
+            self.assertEqual(tools['plain'][2]({'value': 4}), 4)
+            return 0
+        with patch.object(app, '_build', side_effect=AssertionError('rebuilt Plan')):
+            with patch.object(_Reader, 'mapping', record):
+                with patch('appeal.mcp.run_mcp', serve):
+                    self.assertEqual(app.mcp(), 0)
+        self.assertEqual(len(instances), 1)
+        self.assertEqual(len(invocations), 3)
+        self.assertEqual(len({id(call) for call in invocations}), 3)
+        for call in invocations:
+            self.assertIs(call.plan, plans['status'])
+            self.assertIs(call.plan_self, instances[0])
+        self.assertNotIn('detail', invocations[1])
+        self.assertIsNot(invocations[0]['detail'], invocations[2]['detail'])
+
+    def test_mcp_bound_inner_class_uses_original_plan_and_attribute(self):
+        from unittest.mock import patch
+        from big.boundinnerclass import BoundInnerClass
+        app = appeal.Appeal(name='service')
+        instances = []
+        @app.app()
+        class Service:
+            def __init__(self):
+                instances.append(self)
+            @app.command('job')
+            @BoundInnerClass
+            class Job:
+                def __init__(self, service, label):
+                    self.service = service
+                    self.label = label
+        plans = app._visible_plans()
+        app.global_plan
+        self.assertIsInstance(plans['job'], frontend.BoundInnerPlan)
+        def serve(tools, name, version):
+            self.assertEqual(set(tools['job'][1]['properties']), {'label'})
+            call = tools['job'][2]
+            first = call({'label': 'first'})
+            second = call({'label': 'second'})
+            self.assertIs(first.service, instances[0])
+            self.assertIs(second.service, instances[0])
+            self.assertIsNot(first, second)
+            self.assertEqual((first.label, second.label), ('first', 'second'))
+            return 0
+        with patch.object(app, '_build', side_effect=AssertionError('rebuilt Plan')):
+            with patch('appeal.mcp.run_mcp', serve):
+                self.assertEqual(app.mcp(), 0)
+
+    def test_mcp_startup_uses_resolved_config_names(self):
+        app = appeal.Appeal(name='service')
+        calls = []
+        @app.app()
+        @app.option('timeout', '--timeout', config='request_timeout')
+        class Service:
+            def __init__(self, *, timeout: int = 30):
+                calls.append(timeout)
+                self.timeout = timeout
+            @app.command()
+            def status(self):
+                return self.timeout
+        instance = app._mcp_instance({'request_timeout': 10})
+        self.assertIsInstance(instance, Service)
+        self.assertEqual(instance.status(), 10)
+        self.assertEqual(calls, [10])
+        self.assertEqual(app._mcp_instance(None).timeout, 30)
+        with self.assertRaises(appeal.DataError):
+            app._mcp_instance({'timeout': 10})
+        with self.assertRaises(appeal.DataError):
+            app._mcp_instance({'request_timeout': 'bad'})
+        self.assertEqual(calls, [10, 30])
+
+    def test_mcp_startup_builds_nested_calls_and_checks_required_arguments(self):
+        app = appeal.Appeal(name='service')
+        events = []
+        def connect(host, port: int):
+            events.append('connect')
+            return host, port
+        @app.app()
+        class Service:
+            def __init__(self, connection: connect, token):
+                events.append('init')
+                self.connection = connection
+            @app.command()
+            def status(self):
+                return self.connection
+        config = {'connection': {'host': 'example', 'port': 22}}
+        with self.assertRaises(appeal.DataError):
+            app._mcp_instance(config)
+        self.assertEqual(events, [])
+        config['token'] = 'ready'
+        instance = app._mcp_instance(config)
+        self.assertEqual(instance.status(), ('example', 22))
+        self.assertEqual(events, ['connect', 'init'])
+
+    def test_validation_does_not_execute_invocations(self):
+        def child(value='default'):
+            raise AssertionError('validate executed child')
+        def command(first: child):
+            raise AssertionError('validate executed command')
+        call = Invocation(frontend.build_plan(command))
+        call.prepare()
+        call.validate()
+
+    def test_signature_metadata_distinguishes_python_and_cli_arity(self):
+        def pair(x: int, y: int):
+            return x, y
+
+        def command(location: pair, optional=None, *, token):
+            return location, optional, token
+
+        plan = frontend.build_plan(command)
+        self.assertIsInstance(plan.signature, frontend.Signature)
+        self.assertEqual(plan.positional_minimum, 1)
+        self.assertEqual(plan.positional_maximum, 2)
+        self.assertEqual(plan.required_keyword_only, ('token',))
+        self.assertEqual(plan.minimum, 2)
+        self.assertIs(plan.signature.parameters['token'].kind,
+                      frontend.KEYWORD_ONLY)
+
+    def test_unbounded_python_arity_is_infinity(self):
+        def command(first, *rest):
+            return first, rest
+
+        plan = frontend.build_plan(command)
+        self.assertEqual(plan.positional_minimum, 1)
+        self.assertEqual(plan.positional_maximum, math.inf)
+
+    def test_config_option_lookup_is_cached_and_first_declaration_wins(self):
+        def command(*, timeout: int = 30, retries: int = 3):
+            return timeout, retries
+        decorations = frontend.Decorations()
+        decorations.add_option(command, 'timeout', ('--timeout',), config='request')
+        decorations.add_option(command, 'retries', ('--retries',), config='request')
+        plan = frontend.build_plan(command, decorations=decorations)
+        lookup = plan.options_by_config_key
+        self.assertEqual(list(lookup), ['request'])
+        self.assertIs(lookup['request'], plan.options[0])
+        self.assertIs(plan.options_by_config_key, lookup)
+        self.assertEqual(plan.clone().options_by_config_key, lookup)
+
+    def test_config_option_lookup_tracks_final_option_selection(self):
+        def command(*, timeout: int = 30):
+            return timeout
+        plan = frontend.build_plan(command)
+        self.assertEqual(set(plan.options_by_config_key), {'timeout'})
+        plan.finalize_options(None, None)
+        self.assertEqual(plan.options, [])
+        self.assertEqual(plan.options_by_config_key, {})
+
+    def test_omission_and_explicit_none_are_different(self):
+        @observe
+        def command(value='default', *, flag=False):
+            return value, flag
+
+        plan = frontend.build_plan(command)
+        absent = Invocation(plan)
+        self.assertEqual(absent(), ('default', False))
+        explicit = Invocation(plan)
+        explicit['value'] = None
+        self.assertEqual(explicit(), (None, False))
+        self.assertEqual(command.calls, [((), {}), ((None,), {})])
+
+    def test_parameter_order_not_input_dictionary_order(self):
+        @observe
+        def command(a, b, c, optional=0):
+            return a, b, c, optional
+
+        call = Invocation(frontend.build_plan(command))
+        call.update(c=50, a=10, b=30)
+        self.assertEqual(call(), (10, 30, 50, 0))
+        self.assertEqual(command.calls, [((10, 30, 50), {})])
+
+    def test_keyword_delivery_after_omitted_default(self):
+        @observe
+        def command(first=10, second=20):
+            return first, second
+
+        call = Invocation(frontend.build_plan(command))
+        call['second'] = 50
+        self.assertEqual(call(), (10, 50))
+        self.assertEqual(command.calls, [((), {'second': 50})])
+
+    def test_required_parameters_checked_before_calling(self):
+        @observe
+        def command(a, b, *, token):
+            pass
+
+        call = Invocation(frontend.build_plan(command))
+        call['b'] = 50
+        with self.assertRaisesRegex(appeal.AppealDataError, "missing argument 'a'"):
+            call()
+        call['a'] = 10
+        with self.assertRaisesRegex(appeal.AppealDataError, "missing argument 'token'"):
+            call()
+        self.assertEqual(command.calls, [])
+
+    def test_variadic_values_are_kept_under_their_parameter_names(self):
+        @observe
+        def command(first, *rest, **extras):
+            return first, rest, extras
+
+        call = Invocation(frontend.build_plan(command))
+        call.update(first=1, rest=[2, 3], colour='blue')
+        self.assertEqual(call(), (1, (2, 3), {'colour': 'blue'}))
+        self.assertEqual(command.calls, [((1, 2, 3), {'colour': 'blue'})])
+
+    def test_variadic_values_cannot_fill_an_omitted_parameter(self):
+        def command(first=10, *rest):
+            return first, rest
+
+        call = Invocation(frontend.build_plan(command))
+        call['rest'] = [20]
+        with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
+            call()
+
+    def test_reassignment_replaces_a_parameter_instead_of_duplicating_it(self):
+        def command(first, **extras):
+            return first, extras
+
+        call = Invocation(frontend.build_plan(command))
+        call['first'] = 1
+        call['first'] = 2
+        self.assertEqual(call(), (2, {}))
+
+    def test_unknown_parameter_is_not_silently_dropped(self):
+        def command():
+            pass
+
+        call = Invocation(frontend.build_plan(command))
+        with self.assertRaises(KeyError):
+            call['typo'] = 1
+
+    @unittest.skipIf(sys.version_info < (3, 8), 'positional-only syntax needs 3.8')
+    def test_positional_only_gap_and_extra_name(self):
+        scope = {}
+        exec('def command(first=10, second=20, /, **extras):\n'
+             '    return first, second, extras\n', scope)
+        plan = frontend.build_plan(scope['command'])
+        self.assertIs(plan.signature.parameters['first'].kind,
+                      frontend.POSITIONAL_ONLY)
+        call = Invocation(plan)
+        call['second'] = 50
+        with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
+            call()
+        call.update(first=30, other='extra keyword')
+        self.assertEqual(call(), (30, 50, {'other': 'extra keyword'}))
+
+    def test_bound_receiver_belongs_to_invocation_not_plan(self):
+        class Receiver:
+            def __init__(self, name):
+                self.name = name
+
+            def command(self, value):
+                return self.name, value
+
+        plan = frontend.build_plan(Receiver.command, method_of=Receiver.__qualname__)
+        self.assertNotIn('self', plan.signature.parameters)
+        first = Invocation(plan, self=Receiver('first'))
+        second = Invocation(plan, self=Receiver('second'))
+        first['value'] = 1
+        second['value'] = 2
+        self.assertEqual(first(), ('first', 1))
+        self.assertEqual(second(), ('second', 2))
+
+    def test_many_independent_calls_share_only_the_plan(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def command(value):
+            return value
+
+        plan = frontend.build_plan(command)
+        calls = [Invocation(plan) for _ in range(1000)]
+        for index, call in enumerate(calls):
+            call['value'] = index
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            self.assertEqual(list(executor.map(lambda c: c(), calls)),
+                             list(range(1000)))
+        self.assertEqual(len({id(c) for c in calls}), 1000)
+
+    def test_mapping_and_rows_leave_python_defaults_omitted(self):
+        @observe
+        def command(first: int = 10, second=20):
+            return first, second
+
+        self.assertEqual(appeal.read_mapping(command, {}), (10, 20))
+        self.assertEqual(appeal.read_mapping(command, {'second': 50}), (10, 50))
+        self.assertEqual(appeal.read_iterable(command, [['30']]), [(30, 20)])
+        self.assertEqual(command.calls, [((), {}), ((), {'second': 50}), ((30,), {})])
+
+    def test_option_grammar_override_does_not_replace_python_default(self):
+        app = appeal.Appeal(default_mappings=None)
+
+        @app.command()
+        @app.option('count', '--count', default=5)
+        @observe
+        def command(*, count=3):
+            return count
+
+        self.assertEqual(appeal.read_mapping(app.command('command').plan, {}), 3)
+        self.assertEqual(command.calls, [((), {})])
+
+
+class OverlayTests(unittest.TestCase):
+    def test_explicit_empty_config_opens_nested_call(self):
+        @observe
+        def connection(host='localhost'):
+            return host
+        @observe
+        def command(client: connection = None):
+            return client
+        app = self.app(command, {'command': {'client': {}}})
+        self.assertEqual(app.process(['command']).result, 'localhost')
+        self.assertEqual(connection.calls, [((), {})])
+        self.assertEqual(command.calls, [(('localhost',), {})])
+
+    def test_config_opens_required_descendants_without_inserting_defaults(self):
+        @observe
+        def credentials(user='guest'):
+            return user
+        @observe
+        def connection(auth: credentials, *, retries=3):
+            return auth, retries
+        @observe
+        def command(client: connection = None):
+            return client
+        app = self.app(command, {'command': {'client': {'retries': 5}}})
+        self.assertEqual(app.process(['command']).result, ('guest', 5))
+        self.assertEqual(credentials.calls, [((), {})])
+        self.assertEqual(connection.calls, [(('guest',), {'retries': 5})])
+        self.assertEqual(appeal.read_mapping(command, {'client': {'retries': 5}}),
+                         ('guest', 5))
+
+    def app(self, function, config=None):
+        app = appeal.Appeal(name='tool', default_mappings=None,
+                            config=config, doc='', stylesheet=False)
+        app.command()(function)
+        return app
+
+    def test_argv_omits_defaults(self):
+        @observe
+        def command(value='fallback', *, verbose=False):
+            return value, verbose
+
+        self.assertEqual(self.app(command).process(['command']).result,
+                         ('fallback', False))
+        self.assertEqual(command.calls, [((), {})])
+
+    def test_partial_config_and_argv_use_declared_positions(self):
+        @observe
+        def bruiser(a: int, b: int, c: int, d=0, e=0):
+            return a, b, c, d, e
+
+        app = self.app(bruiser, {'bruiser': {'c': 50}})
+        self.assertEqual(app.process(['bruiser', '10', '30']).result,
+                         (10, 30, 50, 0, 0))
+        app.config = {'bruiser': {'b': 'invalid', 'c': 'invalid'}}
+        self.assertEqual(app.process(['bruiser', '10', '30', '70']).result,
+                         (10, 30, 70, 0, 0))
+        self.assertEqual(bruiser.calls,
+                         [((10, 30, 50), {}), ((10, 30, 70), {})])
+
+    def test_late_values_do_not_fill_earlier_required_parameters(self):
+        @observe
+        def bruiser(a: int, b: int, c: int, d=0, e=0):
+            pass
+
+        app = self.app(bruiser, {'bruiser': {'c': 50, 'd': 80, 'e': 100}})
+        with self.assertRaisesRegex(appeal.AppealDataError, "missing.*a"):
+            app.process(['bruiser'])
+        self.assertEqual(bruiser.calls, [])
+
+    def test_nested_call_is_absent_or_shared_by_both_inputs(self):
+        @observe
+        def connection(host='localhost', *, retries: int = 3):
+            return host, retries
+
+        @observe
+        def command(client: connection = None):
+            return client
+
+        app = self.app(command)
+        self.assertIsNone(app.process(['command']).result)
+        self.assertEqual(command.calls, [((), {})])
+        self.assertEqual(connection.calls, [])
+        app.config = {'command': {'client': {'retries': 5}}}
+        self.assertEqual(app.process(['command']).result, ('localhost', 5))
+        self.assertEqual(app.process(['command', 'remote']).result, ('remote', 5))
+        self.assertEqual(connection.calls,
+                         [((), {'retries': 5}), (('remote',), {'retries': 5})])
+
+    def test_required_nested_operands_can_come_from_config(self):
+        @observe
+        def point(x: int, y: int):
+            return x, y
+
+        @observe
+        def command(location: point):
+            return location
+
+        app = self.app(command, {'command': {'location': {'y': 20}}})
+        self.assertEqual(app.process(['command', '10']).result, (10, 20))
+        self.assertEqual(point.calls, [((10, 20), {})])
+        with self.assertRaises(appeal.AppealDataError):
+            app.process(['command'])
+        self.assertEqual(len(point.calls), 1)
+        self.assertEqual(len(command.calls), 1)
+
+    def test_nested_required_config_is_checked_before_any_calls(self):
+        @observe
+        def connection(host, *, retries=3):
+            return host, retries
+
+        @observe
+        def command(client: connection = None):
+            return client
+
+        app = self.app(command, {'command': {'client': {'retries': 5}}})
+        with self.assertRaisesRegex(appeal.AppealDataError, "missing.*host"):
+            app.process(['command'])
+        self.assertEqual(command.calls, [])
+        self.assertEqual(connection.calls, [])
+
+    @unittest.skipIf(sys.version_info < (3, 8), 'positional-only syntax')
+    def test_positional_only_config_names_and_unresolved_gaps(self):
+        namespace = {}
+        exec('def command(first=10, second=20, /):\n'
+             '    return first, second\n', namespace)
+        command = observe(namespace['command'])
+        app = self.app(command, {'command': {'second': 50}})
+        self.assertEqual(app.process(['command', '30']).result, (30, 50))
+        self.assertEqual(command.calls, [((30, 50), {})])
+        with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
+            app.process(['command'])
+        self.assertEqual(len(command.calls), 1)
+
+    def test_immediate_action_precedes_invalid_config_conversion(self):
+        @observe
+        def command(value: int):
+            return value
+
+        app = self.app(command, {'command': {'value': 'not an integer'}})
+        @app.precommand(immediate=True)
+        def stop():
+            return 7
+
+        self.assertEqual(app.process(['command']).result, 7)
+        self.assertEqual(command.calls, [])
+
+    def test_argv_replaces_repeatable_option_config_whole(self):
+        @observe
+        def command(*, item: appeal.accumulator[int] = ()):
+            return item
+
+        app = self.app(command, {'command': {'item': [10, 20]}})
+        self.assertEqual(app.process(['command']).result, [10, 20])
+        self.assertEqual(app.process(['command', '--item', '30']).result, [30])
+
+    def test_every_argv_value_is_validated_but_only_last_is_delivered(self):
+        validated = []
+        def number(text):
+            validated.append(text)
+            return int(text)
+
+        @observe
+        def command(*, count: number = 0):
+            return count
+
+        app = self.app(command, {'command': {'count': 'losing config'}})
+        self.assertEqual(app.process(['command', '--count', '10',
+                                      '--count', '20']).result, 20)
+        self.assertEqual(validated, ['10', '20'])
+        self.assertEqual(command.calls, [((), {'count': 20})])
+        validated.clear()
+        with self.assertRaises(appeal.UsageError):
+            app.process(['command', '--count', 'invalid', '--count', '30'])
+        self.assertEqual(validated, ['invalid'])
+        self.assertEqual(len(command.calls), 1)
+
+    def test_nested_precommand_config_uses_its_parameter_owner(self):
+        @observe
+        def connection(host='localhost', *, retries: int = 3):
+            return host, retries
+
+        @observe
+        def before(client: connection = None):
+            return client
+
+        app = appeal.Appeal(default_mappings=None,
+                            config={'client': {'retries': 5}})
+        app.precommand()(before)
+        app.process([])
+        self.assertEqual(connection.calls, [((), {'retries': 5})])
+        self.assertEqual(before.calls, [((('localhost', 5),), {})])
+
+
+class InvocationInterfaceTests(unittest.TestCase):
+    def test_mapping_helpers_preserve_assignment_checks(self):
+        def command(first=0, second=0):
+            return first, second
+        call = Invocation(frontend.build_plan(command))
+        self.assertEqual(call.get('missing', 10), 10)
+        self.assertNotIn('missing', call)
+        with self.assertRaises(KeyError):
+            call.setdefault('missing', 10)
+        with self.assertRaises(KeyError):
+            call.update(missing=10)
+        self.assertEqual(call.setdefault('first', 1), 1)
+        self.assertEqual(call.setdefault('first', 2), 1)
+        call.update([('second', 3)])
+        call.update({'second': 4}, first=5)
+        copy = Invocation(call.plan)
+        copy.update(call)
+        self.assertEqual(dict(copy), {'first': 5, 'second': 4})
+        self.assertEqual(list(copy.keys()), ['first', 'second'])
+        self.assertEqual(list(copy.values()), [5, 4])
+        self.assertEqual(list(copy.items()), [('first', 5), ('second', 4)])
+        self.assertEqual(copy(), (5, 4))
+        with self.assertRaises(TypeError):
+            copy.update({}, {})
+        def extras(**kwargs):
+            return kwargs
+        extra_call = Invocation(frontend.build_plan(extras))
+        extra_call.update(self='receiver keyword', other='source keyword')
+        self.assertEqual(extra_call(),
+                         {'self': 'receiver keyword', 'other': 'source keyword'})
+
+    def test_reader_keeps_deferred_inputs_and_child_calls(self):
+        from appeal.load import _Reader
+        from appeal.backend import DeferredValue
+        def child(value: int):
+            return value * 2
+        def command(first: child):
+            return first
+        reader = _Reader(True)
+        call = reader.mapping(frontend.build_plan(command),
+                              {'first': {'value': 3}})
+        nested = call['first']
+        deferred = nested['value']
+        self.assertIsInstance(deferred, DeferredValue)
+        self.assertEqual(call(), 6)
+        self.assertIs(call['first'], nested)
+        self.assertIs(nested['value'], deferred)
+        self.assertEqual(call(), 6)
+
+    def test_declaration_order_ignores_insertion_order_and_preserves_children(self):
+        events = []
+        def child(value):
+            events.append(value)
+            return value
+        def command(first: child, *, last: child = None):
+            return first, last
+        call = Invocation(frontend.build_plan(command))
+        last = Invocation(frontend.build_plan(child))
+        last['value'] = 'keyword'
+        call['last'] = last
+        first = call.child('first')
+        first['value'] = 'positional'
+        self.assertEqual(call(), ('positional', 'keyword'))
+        self.assertEqual(events, ['positional', 'keyword'])
+        events.clear()
+        self.assertEqual(call(), ('positional', 'keyword'))
+        self.assertEqual(events, ['positional', 'keyword'])
+        self.assertIs(call['first'], first)
+        self.assertIs(call['last'], last)
+
+    def test_deferred_inputs_follow_declarations_including_variadics(self):
+        from appeal.backend import DeferredValue
+        events = []
+        class Input(DeferredValue):
+            def __init__(self, label):
+                self.label = label
+            def resolve(self):
+                events.append(self.label)
+                self.value = self.label
+        def command(first, *rest, last=None, **extras):
+            return first, rest, last, extras
+        call = Invocation(frontend.build_plan(command))
+        call.update(z=Input('z'), y=Input('y'), last=Input('last'),
+                    rest=[Input('r1'), Input('r2')], first=Input('first'))
+        self.assertEqual(call(),
+                         ('first', ('r1', 'r2'), 'last', {'z': 'z', 'y': 'y'}))
+        self.assertEqual(events, ['first', 'r1', 'r2', 'last', 'z', 'y'])
+
+    def test_cli_and_mapping_execute_children_in_the_same_declaration_order(self):
+        events = []
+        def piece(value, *, uppercase=False):
+            events.append(value)
+            return value.upper() if uppercase else value
+        def command(first: piece, *, last: piece = None):
+            return first, last
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(command)
+        self.assertEqual(app.process(['command', '--last', 'K', 'P']).result,
+                         ('P', 'K'))
+        self.assertEqual(events, ['P', 'K'])
+        events.clear()
+        self.assertEqual(appeal.read_mapping(command, {
+            'last': {'value': 'K'}, 'first': {'value': 'P'}}), ('P', 'K'))
+        self.assertEqual(events, ['P', 'K'])
+
+    def test_converter_failure_is_data_error_until_the_cli_boundary(self):
+        def child(value):
+            raise ValueError('rejected')
+        def command(first: child):
+            return first
+        call = Invocation(frontend.build_plan(command))
+        call.child('first')['value'] = 'bad'
+        with self.assertRaisesRegex(appeal.AppealDataError, 'not a valid child: rejected') as caught:
+            call()
+        self.assertNotIsInstance(caught.exception, appeal.UsageError)
+        with self.assertRaises(appeal.AppealDataError) as caught:
+            appeal.read_mapping(command, {'first': 'bad'})
+        self.assertNotIsInstance(caught.exception, appeal.UsageError)
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(command)
+        with self.assertRaisesRegex(appeal.UsageError, 'not a valid child: rejected'):
+            app.process(['command', 'bad'])
+
+    def test_command_body_errors_are_not_converter_errors(self):
+        def command():
+            raise ValueError('command bug')
+        call = Invocation(frontend.build_plan(command))
+        with self.assertRaisesRegex(ValueError, 'command bug'):
+            call()
+
+    def test_mapping_reads_do_not_create_values_or_children(self):
+        def child(value='default'):
+            return value
+        def command(auth: child = None, **extras):
+            return auth, extras
+        call = Invocation(frontend.build_plan(command))
+        self.assertNotIn('auth', call)
+        self.assertIsNone(call.get('auth'))
+        with self.assertRaises(KeyError):
+            call['auth']
+        self.assertEqual(dict(call), {})
+        call.update(colour='blue', extras='not a container')
+        self.assertEqual(call(), (None, {'colour': 'blue', 'extras': 'not a container'}))
+        del call['colour']
+        self.assertNotIn('colour', call)
+        self.assertEqual(len(call), 1)
+
+    def test_child_lookup_and_direct_assignment_are_explicit(self):
+        def credentials(user='guest'):
+            return user
+        def command(auth: credentials = None, other=0):
+            return auth, other
+        call = Invocation(frontend.build_plan(command))
+        child = call.child('auth')
+        self.assertIs(call.child('auth'), child)
+        self.assertIs(call['auth'], child)
+        with self.assertRaises(KeyError):
+            call.child('other')
+        call['auth'] = None
+        with self.assertRaises(appeal.AppealDataError):
+            call.child('auth')
+        self.assertEqual(call(), (None, 0))
+
+    def test_call_prepares_automatically_and_preserves_children(self):
+        @observe
+        def credentials(user='guest'):
+            return user
+        def command(auth: credentials):
+            return auth
+        call = Invocation(frontend.build_plan(command))
+        with self.assertRaises(appeal.AppealDataError):
+            call.validate()
+        self.assertNotIn('auth', call)
+        self.assertEqual(call(), 'guest')
+        child = call['auth']
+        self.assertIsInstance(child, Invocation)
+        self.assertEqual(dict(child), {})
+        self.assertEqual(call(), 'guest')
+        self.assertIs(call['auth'], child)
+        self.assertEqual(credentials.calls, [((), {}), ((), {})])
+        child['user'] = 'other'
+        self.assertEqual(call(), 'other')
+
+    def test_mutation_after_prepare_is_checked_before_any_child_runs(self):
+        @observe
+        def child(value):
+            return value
+        def command(first: child, second: child):
+            return first, second
+        call = Invocation(frontend.build_plan(command))
+        call.child('first')['value'] = 1
+        call.child('second')['value'] = 2
+        self.assertIsNone(call.prepare())
+        self.assertEqual(child.calls, [])
+        del call['second']['value']
+        with self.assertRaises(appeal.AppealDataError):
+            call()
+        self.assertEqual(child.calls, [])
+
+    def test_cloned_plan_child_lookup_uses_cloned_slots(self):
+        def child(value='default'):
+            return value
+        def command(first: child):
+            return first
+        plan = frontend.build_plan(command)
+        clone = plan.clone()
+        call = Invocation(clone)
+        self.assertIs(call.child('first').plan, clone.slots[0].child)
+        self.assertIsNot(clone.slots[0].child, plan.slots[0].child)
+
+
+class StructuredInputTests(unittest.TestCase):
+    def test_cli_promotion_does_not_supply_python_defaults(self):
+        @observe
+        def optional(value='default'):
+            return value
+        @observe
+        def first(nested: optional = None):
+            return nested
+        def command(a: first, b):
+            return a, b
+        self.assertEqual(appeal.read_mapping(command, {'b': 'last'}),
+                         (None, 'last'))
+        self.assertEqual(first.calls, [((), {})])
+        self.assertEqual(optional.calls, [])
+
+    def test_required_default_child_preserves_conversion_order(self):
+        events = []
+        def first(value='default'):
+            events.append('first')
+            return value
+        def second(value):
+            events.append('second')
+            return value
+        def command(a: first, b: second):
+            return a, b
+        self.assertEqual(appeal.read_mapping(command, {'b': 'supplied'}),
+                         ('default', 'supplied'))
+        self.assertEqual(events, ['first', 'second'])
+
+    def test_missing_parameter_does_not_run_an_earlier_converter(self):
+        @observe
+        def child(value):
+            return value
+
+        @observe
+        def command(first: child, second):
+            return first, second
+
+        with self.assertRaises(appeal.AppealDataError):
+            appeal.read_mapping(command, {'first': {'value': 'ready'}})
+        self.assertEqual(child.calls, [])
+        self.assertEqual(command.calls, [])
+
+    def test_late_nested_error_does_not_run_earlier_child(self):
+        @observe
+        def child(value):
+            return value
+
+        @observe
+        def command(first: child, second: child):
+            return first, second
+
+        with self.assertRaises(appeal.AppealDataError):
+            appeal.read_mapping(command, {'first': {'value': 'ready'},
+                                          'second': {}})
+        self.assertEqual(child.calls, [])
+        self.assertEqual(command.calls, [])
+
+    def test_surplus_row_items_do_not_run_converters(self):
+        @observe
+        def child(value):
+            return value
+
+        @observe
+        def command(first: child):
+            return first
+
+        with self.assertRaisesRegex(appeal.AppealDataError, 'leftover'):
+            appeal.read_iterable(command, [[['ready'], 'extra']])
+        self.assertEqual(child.calls, [])
+        self.assertEqual(command.calls, [])
+
+    def test_reader_preserves_positional_then_option_conversion_order(self):
+        events = []
+        def child(value):
+            events.append(('child', value))
+            return value
+
+        def command(first: child, *rest: child, last: child = None):
+            events.append(('command', first, rest, last))
+
+        appeal.read_mapping(command, {
+            'last': 'four', 'rest': ['two', 'three'], 'first': 'one'})
+        self.assertEqual(events, [
+            ('child', 'one'), ('child', 'two'),
+            ('child', 'three'), ('child', 'four'),
+            ('command', 'one', ('two', 'three'), 'four')])
+
+    def test_option_occurrences_are_built_before_initializing_the_fold(self):
+        events = []
+        class collect(appeal.MultiOption):
+            def init(self, default):
+                events.append('init')
+            def option(self, value, required):
+                events.append((value, required))
+            def __call__(self):
+                return events
+
+        with self.assertRaises(appeal.AppealDataError):
+            appeal.read_mapping(collect, [
+                {'value': 'first', 'required': 'present'}, {'value': 'second'}])
+        self.assertEqual(events, [])
+        self.assertEqual(appeal.read_mapping(collect, [
+            {'value': 'first', 'required': 'present'}]),
+            ['init', ('first', 'present')])
+
+
+def run_tests(run=None):
+    (run or test.run)(name='appeal invocation', module=__name__)
+
+
+if __name__ == '__main__':
+    run_tests()
+    test.finish()
