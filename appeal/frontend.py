@@ -23,6 +23,45 @@ returns a Signature whose `.parameters` is an ordered name->Parameter dict, and
 import math
 
 
+def _analyze_operand_counts(fill, ceiling, unbounded=False):
+    "Exact counts accepted by a greedy fill, up to its saturation point."
+    unbounded_from = ceiling if unbounded and fill(ceiling) == ceiling else None
+    stop = ceiling if unbounded_from is not None else ceiling + 1
+    counts = {n for n in range(stop) if fill(n) == n}
+    minimum = min(counts) if counts else unbounded_from
+    maximum = None if unbounded_from is not None else max(counts, default=None)
+    return minimum, maximum, counts, unbounded_from
+
+
+def analyze_head_counts(plans):
+    "Run the same count analysis over successive, greedily filled Plans."
+    def fill(remaining):
+        used = 0
+        for plan in plans:
+            trailing = plan.tree_trailing
+            if remaining < trailing:
+                return None
+            took = plan.greedy_body(remaining - trailing)
+            if took is None:
+                return None
+            took += trailing
+            used += took
+            remaining -= took
+        return used
+
+    ceiling = 0
+    unbounded = False
+    for plan in plans:
+        if plan.absorbs:
+            # This era takes everything left. Later eras must accept zero;
+            # fill checks that rather than pretending they can take a share.
+            ceiling += plan.saturation + plan.tree_trailing
+            unbounded = True
+            break
+        ceiling += plan.maximum
+    return _analyze_operand_counts(fill, ceiling, unbounded)
+
+
 class _Empty:
     __slots__ = ()
     def __repr__(self):
@@ -1370,22 +1409,18 @@ class Plan:
             for s in self.slots)
         trailing = self.tree_trailing
 
-        def valid(n):
-            return self.greedy_body(n) == n
+        def fill(n):
+            if n < trailing:
+                return None
+            took = self.greedy_body(n - trailing)
+            return None if took is None else took + trailing
 
         if self.absorbs:
-            threshold = self.saturation
-            counts = {n + trailing for n in range(threshold) if valid(n)}
-            self.unbounded_from = threshold + trailing
-            self.maximum = None
-            self.minimum = min(counts) if counts else self.unbounded_from
+            ceiling = self.saturation + trailing
         else:
-            ceiling = self.greedy_body(10 ** 9)       # every slot saturated
-            counts = {n + trailing for n in range(ceiling + 1) if valid(n)}
-            self.unbounded_from = None
-            self.maximum = max(counts)
-            self.minimum = min(counts)
-        self.valid_counts = counts
+            ceiling = self.greedy_body(10 ** 9) + trailing
+        (self.minimum, self.maximum, self.valid_counts,
+         self.unbounded_from) = _analyze_operand_counts(fill, ceiling, self.absorbs)
         self.check_option_reachability()
 
     def check_option_reachability(self):

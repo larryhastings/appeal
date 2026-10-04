@@ -114,15 +114,15 @@ def _slot_schema(slot, docs):
     return entry
 
 
-def _operand_counts(plan):
+def _operand_counts(minimum, maximum, valid_counts, unbounded_from):
     """
     The exact valid counts.  An unbounded plan lists the valid
     counts below 'unbounded_from', from which every count is valid.
     """
-    counts = {'minimum': plan.minimum, 'maximum': plan.maximum,
-              'valid': sorted(plan.valid_counts)}
-    if plan.unbounded_from is not None:
-        counts['unbounded_from'] = plan.unbounded_from
+    counts = {'minimum': minimum, 'maximum': maximum,
+              'valid': sorted(valid_counts)}
+    if unbounded_from is not None:
+        counts['unbounded_from'] = unbounded_from
     return counts
 
 
@@ -139,7 +139,8 @@ def _plan_schema(plan):
         'operands': [_slot_schema(s, docs) for s in plan.slots],
         'options': [_option_schema(o, docs) for o in plan.options
                     if o.restriction != 'hidden'],
-        'operand_counts': _operand_counts(plan),
+        'operand_counts': _operand_counts(plan.minimum, plan.maximum,
+                                          plan.valid_counts, plan.unbounded_from),
     }
     if plan.flattened:
         entry['flattened'] = True
@@ -161,6 +162,7 @@ def describe(callable):
 def describe_head(node):
     "Describe every head era, whether or not a command set follows."
     from big.stylesheet import strip_styles
+    from .frontend import analyze_head_counts
     plans = node._head_plans()
     if not plans:
         return None
@@ -171,7 +173,7 @@ def describe_head(node):
     head['usage'] = strip_styles(' '.join(node._head_usage_units()))
     head['operands'] = [o for part in parts for o in part['operands']]
     head['options'] = [o for part in parts for o in part['options']]
-    head['operand_counts'] = _head_counts(plans)
+    head['operand_counts'] = _operand_counts(*analyze_head_counts(plans))
     return head
 
 
@@ -207,30 +209,6 @@ def describe_set(node):
     if head is not None:
         entry['global'] = head
     return entry
-
-
-def _head_counts(plans):
-    """
-    The head's operand counts as one linear run: the eras' valid
-    counts summed every way; unbounded once any era is, from the sum
-    of the others' minimums and that era's unbounded_from.
-    """
-    valid = {0}
-    unbounded_from = None
-    for plan in plans:
-        valid = {a + b for a in valid for b in plan.valid_counts}
-        if plan.unbounded_from is not None:
-            others = sum(p.minimum for p in plans if p is not plan)
-            here = others + plan.unbounded_from
-            unbounded_from = here if unbounded_from is None else min(unbounded_from, here)
-    if unbounded_from is not None:
-        valid = {c for c in valid if c < unbounded_from}
-        counts = {'minimum': min(valid) if valid else unbounded_from, 'maximum': None,
-                  'valid': sorted(valid), 'unbounded_from': unbounded_from}
-    else:
-        counts = {'minimum': min(valid), 'maximum': max(valid),
-                  'valid': sorted(valid)}
-    return counts
 
 
 _JSON_TYPES = {'str': 'string', 'int': 'integer', 'float': 'number',

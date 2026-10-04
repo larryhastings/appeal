@@ -24,6 +24,56 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_head_counts_match_greedy_parsing(self):
+        def pair(a: int, b: int):
+            return a, b
+        def optional_pair(p: pair = None):
+            pass
+        def optional_value(x='X'):
+            pass
+        def required_value(x):
+            pass
+        def rest(*values):
+            return values
+        def trailing(src: rest, dst):
+            pass
+        def absorb(*values):
+            pass
+        cases = (
+            ((optional_pair, optional_value), [0, 2, 3], None),
+            ((optional_value, optional_pair), [0, 1, 3], None),
+            ((optional_pair, required_value), [3], None),
+            ((optional_pair, absorb), [0], 2),
+            ((absorb, optional_pair), [], 0),
+            ((trailing, optional_value), [], 1),
+        )
+        for functions, valid, unbounded in cases:
+            for with_commands in (False, True):
+                with self.subTest(functions=[f.__name__ for f in functions],
+                                  with_commands=with_commands):
+                    app = appeal.Appeal(name='counts', default_mappings=None)
+                    for function in functions:
+                        app.precommand()(function)
+                    if with_commands:
+                        @app.command()
+                        def go():
+                            pass
+                        @app.default(valid=True)
+                        def default():
+                            pass
+                    schema = app.schema('appeal', '1.0')
+                    counts = (schema['global'] if with_commands else schema)['operand_counts']
+                    self.assertEqual(counts['valid'], valid)
+                    self.assertEqual(counts.get('unbounded_from'), unbounded)
+                    for count in range(8):
+                        allowed = count in valid or (unbounded is not None
+                                                     and count >= unbounded)
+                        if allowed:
+                            app.process(['1'] * count)
+                        else:
+                            with self.assertRaises(appeal.UsageError):
+                                app.process(['1'] * count)
+
     def test_dispatch_consumes_one_shared_deque(self):
         from _collections import deque
         from unittest.mock import patch

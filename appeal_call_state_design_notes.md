@@ -556,3 +556,42 @@ now the same storage. Full suite (65 Invocation tests), updated E06 repro,
 and 18 design tests pass. A nine-sample median warm-run check (no mappings)
 measured 100/1,000/10,000 zero-argument commands at 0.471/4.823/59.319 ms.
 No old-version timing comparison was made. No commits made.
+
+## Delta review E03 resolved: shared greedy count analysis
+
+Larry approved reusing the existing argument-count analysis for the head.
+Plan.analyze and analyze_head_counts now use one frontend count enumerator,
+_analyze_operand_counts. The head's fill walks its Plans in order, using each
+Plan's existing greedy_body and reserving its trailing operands at that era,
+not inventing alternative distributions among precommands. The first absorber
+sets the saturation point; subsequent eras must accept the remaining zero.
+schema.py now only serializes the resulting counts; its Cartesian-sum
+_head_counts implementation is removed. No synthetic compiled command is built.
+
+Regression tests compare schema counts with actual parsing for counts 0-7,
+with and without subcommands: optional pairs, earlier optional scalar values,
+promotion before required operands, absorbers, and trailing reservation.
+The original E03 repro, full suite (66 Invocation tests), and all 18 design
+tests pass. A post-commit packaging test caught the newly tracked design notes
+and standalone design tests as unclassified; pyproject.toml now excludes both
+development files from source distributions, consistent with existing policy.
+
+## Delta review E08 resolved in big: three explicit rule verbs
+
+Larry preferred separate verbs to a width-policy parameter and approved the
+breaking change: the only callers are big and Appeal; there is no installed
+base. big.text.wrap_words now treats ('rule', pattern) as available-width
+unconditionally, ('rule previous', pattern) as preceding-paragraph width,
+and ('rule next', pattern) as the following paragraph's overline. Markdown
+headings emit rule previous below their text; thematic breaks retain rule.
+No whitespace inference or compatibility fallback remains for plain rule.
+Pending overlines retain paragraph width even when a full-width rule follows.
+
+Updated big's docstring/README and added direct str/bytes instruction tests
+plus tight-list and nested-blockquote rendering regressions. big's 66 text
+tests and 98 Markdown tests pass; Appeal's full suite and original E08 and
+wrapped-heading control reproductions pass. big's full suite has four
+pre-existing failures in its untracked/in-progress cmdline tests: verified
+the same four failures after loading HEAD's text/markdown in memory, without
+changing the files. Existing big/tests/test_all.py changes were left alone.
+No commits made for this item.
