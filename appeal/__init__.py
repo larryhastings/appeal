@@ -973,7 +973,7 @@ class _Line:
     __slots__ = ('words', 'steps', 'dashdash', 'bled', 'tried', 'path', 'popped')
     def __init__(self, argv):
         self.words = deque(argv)        # one shared store of unclaimed tokens
-        self.steps = []
+        self.steps = deque()
         self.path = []                  # the command words dispatched, root
                                         # down: what a misplaced option's
                                         # placement is judged against
@@ -1168,17 +1168,21 @@ class Processor:
             problem = e
         env = {}                            # class-as-app instance store
         self.result = None
-        for step in steps:                  # the immediate eras, wherever
-            if not step.immediate:          # they sit (a command's help era
-                continue                    # follows waiting eras), in order
+        deferred = deque()
+        # Immediate actions (including help) precede structural errors.
+        # Consume the scan's queue, saving only work that must wait.
+        while steps:
+            step = steps.popleft()
+            if not step.immediate:
+                deferred.append(step)
+                continue
             self.result = step.execute(self, env)
             if _halts(self.result):         # an immediate era halted: done
                 return self.result
         if problem is not None:
             raise problem
-        for step in steps:
-            if step.immediate:
-                continue                    # already ran
+        while deferred:
+            step = deferred.popleft()
             self.result = step.execute(self, env)
             if _halts(self.result):
                 break

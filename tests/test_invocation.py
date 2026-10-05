@@ -24,6 +24,45 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_deferred_steps_preserve_order_and_error_barrier(self):
+        seen = []
+        halt_early = False
+        halt_deferred = False
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def first():
+            seen.append('first')
+            return 8 if halt_deferred else None
+        @app.precommand(immediate=True)
+        def early():
+            seen.append('early')
+            return 7 if halt_early else None
+        @app.precommand()
+        def second():
+            seen.append('second')
+        @app.precommand(immediate=True)
+        def later():
+            seen.append('later')
+        @app.command()
+        def work():
+            seen.append('work')
+
+        app.process(['work'])
+        self.assertEqual(seen, ['early', 'later', 'first', 'second', 'work'])
+        seen.clear()
+        with self.assertRaises(appeal.UsageError):
+            app.process(['unknown-command'])
+        self.assertEqual(seen, ['early', 'later'])
+        seen.clear()
+        halt_early = True
+        self.assertEqual(app.process(['unknown-command']).result, 7)
+        self.assertEqual(seen, ['early'])
+        seen.clear()
+        halt_early = False
+        halt_deferred = True
+        self.assertEqual(app.process(['work']).result, 8)
+        self.assertEqual(seen, ['early', 'later', 'first'])
+
     def test_option_classifiers_are_requested_only_for_ambiguous_tokens(self):
         from appeal.backend import is_option_token
         calls = []

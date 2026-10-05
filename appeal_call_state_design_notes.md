@@ -687,3 +687,16 @@ nine blocks): 1 occurrence 32.64/30.64 us; 100 occurrences 682.35/615.28 us;
 options; it does not erase the cost of the full recursive machinery. Remaining
 profile time is distributed among scanning, frame/instruction construction,
 Invocation preparation, and execution. No other performance changes made.
+
+### Execution-loop review: consume work and defer ordinary steps
+
+Larry approved a deferred queue. _Line.steps is now a deque; Processor consumes
+it while executing immediate actions and moving ordinary steps to a local
+deferred deque. After the saved structural-error check, it consumes that deque
+without consulting immediate again. Completed actions no longer remain in the
+pending collection. _Step.done remains its existing execution-once assertion,
+not a scheduling filter. No new scheduler class or execution mode.
+
+Added a regression with interleaved immediate and ordinary precommands: each
+phase preserves order, structural errors prevent deferred execution, an early
+halt outranks the saved error, and a deferred halt stops the remaining work.
