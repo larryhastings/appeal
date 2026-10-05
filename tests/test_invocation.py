@@ -24,6 +24,21 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_option_classifiers_are_requested_only_for_ambiguous_tokens(self):
+        from appeal.backend import is_option_token
+        calls = []
+        def get_classifiers():
+            calls.append(True)
+            return {'1', '2'}, set(), set()
+        for token, expected in (('value', False), ('-', False), ('--', False),
+                                ('--value', True), ('-v', True)):
+            self.assertEqual(is_option_token(token, get_classifiers), expected)
+        self.assertEqual(calls, [])
+        self.assertTrue(is_option_token('-12', get_classifiers))
+        self.assertFalse(is_option_token('-3', get_classifiers))
+        self.assertTrue(is_option_token('-3x', get_classifiers))
+        self.assertEqual(len(calls), 3)
+
     def test_option_finalizes_only_after_all_occurrences(self):
         for base in (appeal.Option, appeal.MultiOption):
             for count in (1, 2, 3):

@@ -380,22 +380,23 @@ def _takes_many(binding):
     return False
 
 
-def is_option_token(tok, classifiers):
+def is_option_token(tok, get_classifiers):
     """
     The scanner's one rule for a dash token: is it an option?  A lone
     '-' and '--' aren't.  A dash+digit token is ambiguous--short options
     (-243 == -2 -4 -3) or a negative number (Larry's heuristic,
     2026-08-24): if it carves fully as a short-option bundle against
-    `classifiers` it's options; else if it's a valid float it's an
-    operand; else it's an option (so the real parse raises the honest
+    the current short-option classifiers it's options; else if it's a valid
+    float it's an operand; else it's an option (so the real parse raises the honest
     "unknown option").  Shared by the engine and completion, so they
-    can't disagree (Astra R11).
+    can't disagree (Astra R11). Ask get_classifiers() only for the ambiguous
+    dash+digit case; ordinary operands and option names need no lookup.
     """
     if not tok.startswith('-') or tok in ('-', '--'):
         return False
     if not tok.startswith('--') and tok[1].isdigit():
         try:
-            for _ in parse_short_options(tok, classifiers):
+            for _ in parse_short_options(tok, get_classifiers()):
                 pass
             return True
         except UsageError:
@@ -993,7 +994,7 @@ class Engine:
         return self.words.popleft()
 
     def _is_option(self, tok):
-        return is_option_token(tok, self._short_classifiers())
+        return is_option_token(tok, self._short_classifiers)
 
     def _short_classifiers(self):
         """

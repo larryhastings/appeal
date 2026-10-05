@@ -669,3 +669,21 @@ Updated lifecycle tests across argv, mapping, and config; added exact call-order
 checks for one, two, and three occurrences of both classes. The discarded-object
 test now verifies option() validation is retained while a discarded __call__()
 that would raise is never invoked. Updated the protocol and migration docs.
+
+### Repeated-option profile: eliminate unused short-option classification
+
+After commit a973486, the repeated-accumulator benchmark was about three times
+slower than the former leaf-only mini-handler. Larry explicitly rejected a
+special fast path, but authorized fixing straightforward waste. cProfile of
+100 parses with 1,000 occurrences each showed 100,000 _short_classifiers calls:
+the engine rebuilt short-option sets even for --value, though is_option_token
+only needs them for ambiguous dash+digit tokens. This consumed about 9% of the
+profiled runtime. The shared scanner now requests classifiers lazily; completion
+uses the same callable interface. No classification cache or invalidation state.
+
+Pinned-CPU smoke timings before/after this small fix (Python 3.14.7, medians of
+nine blocks): 1 occurrence 32.64/30.64 us; 100 occurrences 682.35/615.28 us;
+1,000 occurrences 6519.08/5931.77 us. This recovers roughly 9-10% for repeated
+options; it does not erase the cost of the full recursive machinery. Remaining
+profile time is distributed among scanning, frame/instruction construction,
+Invocation preparation, and execution. No other performance changes made.

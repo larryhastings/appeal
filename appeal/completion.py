@@ -286,6 +286,9 @@ def _completion_scan(options, words, maximum=None, boundary=None,
             oparg.add(string[1])
         else:
             opargs.add(string[1])
+    def get_classifiers():
+        return flag, oparg, opargs
+
     singles, run = verbatim
     for index, word in enumerate(words):
         if pending:
@@ -299,7 +302,7 @@ def _completion_scan(options, words, maximum=None, boundary=None,
             continue
         if (force_positional or operands in singles
                 or (run is not None and operands >= run)
-                or not is_option_token(word, (flag, oparg, opargs))):
+                or not is_option_token(word, get_classifiers)):
             # the scanner's own rule: a lone '-', and a negative number
             # that isn't a short bundle, are operands (Astra R11)
             if maximum is not None and operands >= maximum:
@@ -670,4 +673,3 @@ def completion_reentry(completer, prog):
     for candidate in completer(before, prefix):
         print(candidate)
     return 0
-
