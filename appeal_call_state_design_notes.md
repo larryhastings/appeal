@@ -595,3 +595,77 @@ pre-existing failures in its untracked/in-progress cmdline tests: verified
 the same four failures after loading HEAD's text/markdown in memory, without
 changing the files. Existing big/tests/test_all.py changes were left alone.
 No commits made for this item.
+
+## Option.option recursive grammar: initial implementation and ordering discussion
+
+Larry approved replacing the mini-handler with normal recursive Plans, not a
+larger bespoke parser. Current uncommitted changes build a MethodPlan child for
+Fold and enter it through GroupBinding; every occurrence gets an Invocation
+bound to the shared Option instance at execution. MultiBinding, _fold_shape,
+Fold.converters_of, and Fold.leaf are removed. Positional Option annotations use
+OptionValuePlan (method grammar plus instance lifecycle). Structured input uses
+the ordinary recursive reader and the same occurrence lifecycle. Updated the
+old tests which enforced the positional-only restriction and diagnostic wording.
+Typed mapping input now rejects numeric strings inside nested Option methods;
+the former leaf closure bypassed the normal typed-source checks.
+
+The full suite and 18 design tests passed with 70 Invocation tests, BUT a new
+ordering probe then exposed a design issue. With
+  --record a --number bad --label later
+where label belongs to Record.option and number is int, resolving the Record
+occurrence currently converts label and calls option before rejecting number.
+The occurrence marker is placed after its positional operands, but its nested
+options can still be supplied later. Invocation correctly resolves all its
+arguments; the execution queue incorrectly treats the occurrence as ready.
+
+Added test_option_later_nested_value_cannot_jump_an_earlier_error as an ordinary
+failing regression (not skipped). Do not call this feature complete or commit
+it as finished. Need a shared execution-scheduling design for deferred calls
+whose inputs appear later, preserving raw conversion order and occurrence order;
+do not add an Option-specific parser or a late-error skip workaround. Discuss
+the required scheduling extension with Larry before proceeding.
+
+### Discussion resolved: ordering and separate Option lifetimes
+
+The preceding scheduling concern and proposed failing regression are superseded.
+Larry does not require a total command-line ordering of unrelated conversions.
+Children must finish before parents; overwritten occurrences are still fully
+processed; MultiOption receives occurrences in order; execution of a command or
+precommand finishes before the next. No new scheduler is needed merely to keep
+a later nested conversion from preceding an unrelated conversion error. Replaced
+the overreaching regression with a test that checks rejection without asserting
+the order of unrelated side effects.
+
+Larry approved restoring the distinction: Option constructs a fresh receiver
+per occurrence, calls option(), and renders through __call__() for every
+occurrence, retaining only the last result. MultiOption shares one receiver and
+renders once after all occurrences. It is a permanent subclass, not a deprecated
+alias. Both use __init__(default), replacing init(default) without a compatibility
+fallback. The built-in counter, accumulator, and mapping inherit MultiOption.
+
+Both lifetimes use the same recursive method Plan, Invocation, and occurrence
+execution path. Added identity/state-isolation and rendering tests across argv,
+mapping, and config input, plus validation failure in an overwritten occurrence's
+__call__. Updated existing accumulating test fixtures to explicitly use
+MultiOption and documented the constructor and repetition changes in the draft
+README's migration section. No commits made for this work yet.
+
+Verification: the full suite passes (including 73 Invocation tests and all
+266 corpus cases); all 18 standalone call-state specification tests pass.
+git diff --check passes.
+
+### Follow-up ruling: finalize only the surviving Option (B)
+
+Larry changed the finalization contract: an overwritten Option still has its
+arguments converted and option() called, but its __call__() must not run.
+Two occurrences therefore execute init, option, init, option, call. MultiOption
+is unchanged: init, option, option, call on one shared receiver. Both lifetimes
+now finalize at the same point, after processing all occurrences. Per-occurrence
+validation belongs in option(); nested converters necessarily still execute to
+supply that method's arguments. This supersedes the earlier render-every-object
+decision and regression above.
+
+Updated lifecycle tests across argv, mapping, and config; added exact call-order
+checks for one, two, and three occurrences of both classes. The discarded-object
+test now verifies option() validation is retained while a discarded __call__()
+that would raise is never invoked. Updated the protocol and migration docs.

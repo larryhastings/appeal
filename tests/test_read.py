@@ -80,7 +80,7 @@ class TestReadMapping(unittest.TestCase):
             return (platformer, spyro, sparx)
 
         class test(appeal.MultiOption):
-            def init(self, default):
+            def __init__(self, default):
                 self.values = []
             def option(self, a, b, c, d, e:darth_vader, f:platformer):
                 self.values.append((self.__class__, a, b, c, d, e, f))
@@ -134,7 +134,7 @@ class TestReadMapping(unittest.TestCase):
         app = appeal.Appeal()
 
         class platformer(appeal.MultiOption):
-            def init(self, default):
+            def __init__(self, default):
                 self.values = []
             def option(self, spyro, sparx):
                 self.values.append((self.__class__, spyro, sparx))
@@ -173,7 +173,7 @@ class TestReadMapping(unittest.TestCase):
         app = appeal.Appeal()
 
         class array_of_ints(appeal.MultiOption):
-            def init(self, default):
+            def __init__(self, default):
                 self.values = []
             def option(self, i:int):
                 self.values.append((self.__class__, i))
@@ -181,7 +181,7 @@ class TestReadMapping(unittest.TestCase):
                 return self.values
 
         class platformer(appeal.MultiOption):
-            def init(self, default):
+            def __init__(self, default):
                 self.values = []
             def option(self, ints:array_of_ints):
                 self.values.append((self.__class__, ints))
@@ -193,6 +193,11 @@ class TestReadMapping(unittest.TestCase):
             return (test, a, b, c, d, e)
 
         mapping = perky.load("read_corpus/multiperky3.pky")
+        # Mapping input is typed, including inside nested Option methods.
+        # The former fold-leaf shortcut silently parsed these strings as int.
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(test, mapping)
+        mapping['e'] = [[int(value) for value in row] for row in mapping['e']]
         got = app.read_mapping(test, mapping)
 
         expected = (
@@ -789,7 +794,7 @@ class TestFlattenedMapping(unittest.TestCase):
         self.assertEqual(app.read_iterable(row,
             [[{'host': 'example', 'port': 22}]]), [('example', 22)])
         class Collect(appeal.Option):
-            def init(self, default):
+            def __init__(self, default):
                 self.items = []
             def option(self, connection: connect):
                 self.items.append(connection)

@@ -455,7 +455,7 @@ class CommandError(AppealError):
 # exceptions above, so re-exporting here is cycle-free and gives the engine
 # and the public API their names.
 from .converters import (
-    Option, is_option, Validator,
+    Option, MultiOption, is_option, is_multioption, Validator,
     split, validate, validate_range, counter, file,
     accumulator, mapping, verbatim, boolean,
     )
@@ -846,7 +846,7 @@ class _ConfigSection:
         instead SKIPS every key that can't layer: take what's mine, ignore
         the rest.
         """
-        from .frontend import Terminal
+        from .frontend import Terminal, OptionValuePlan
         from collections.abc import Mapping
         def walk(plan, mapping, path):
             section = cls(strict)
@@ -861,7 +861,7 @@ class _ConfigSection:
                     raise AppealConfigurationError(
                         f"config: {_r(where)} is a converter behind a `*args` "
                         f"slot; a mapping can't say which window")
-                if slot is not None and isinstance(slot.child, Terminal):
+                if slot is not None and isinstance(slot.child, (Terminal, OptionValuePlan)):
                     section.values.append((slot, value, where))
                     continue
                 if slot is not None and not isinstance(slot.child, Terminal):
@@ -3881,8 +3881,6 @@ class Appeal:
 # Appeal 1.0 release month: October 2026 would mean November 2027 at earliest.
 # This is a release-relative policy, not an announcement of the release date.
 # unnested() is deliberately NOT retained; use explicit flattened() instead.
-MultiOption = Option
-is_multioption = is_option
 AppealUsageError = UsageError
 AppealDataError = DataError
 AppealConfigurationError = ConfigurationError

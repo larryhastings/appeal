@@ -44,7 +44,8 @@ one command-line string.
 | `list`/`dict` anywhere else (operands, tuple elements, nested inside each other) | refused by name: they are *option-repetition* spellings (a fold over occurrences), not operand shapes.  A list-shaped value from one operand is a converter's job (the `appeal.split` idiom). |
 | annotation = `tuple[T1, T2, ...Tn]` on a positional param | one slot consuming n operands, building a tuple; elements recurse (converters, nested tuples).  `tuple[T, ...]` (variable-length) refused by name--use `*args`. |
 | annotation = `tuple[T1, ...Tn]` on an option | a multi-operand value option building a tuple (`--span 3 4`); elements must be terminals; `tuple[T, ...]` refused by name--use `list[T]` |
-| converter subclassing `Option` | repeatable option with a custom fold (v1's protocol; v1 spelled this `MultiOption`, now an alias): `init(default)` once, `option(...)` per occurrence--its signature defines the per-occurrence operands, each a required terminal, converted; zero and multi-operand occurrences both work (`--pt 3 4`)--and `render()` produces the value.  **If the option is never given, the class is never instantiated**: the parameter's default passes through untouched.  Only meaningful on options; refused by name elsewhere. |
+| converter subclassing `Option` | a fresh object per occurrence: `__init__(default)` and `option(...)` accept and validate each occurrence. Only the last object is finalized with `__call__()`. Nested converters run even for discarded occurrences. The method has the full recursive converter grammar. Omitted options pass their defaults through without construction. |
+| converter subclassing `MultiOption` | the same recursive grammar, with one shared object: `__init__(default)` once, `option(...)` per occurrence in command-line order, then `__call__()` once. Used by counters, accumulators, and mappings. |
 | an `async def` command or converter | **rejected** (`ConfigurationError`, Larry 2026-09-10): never run for them--choosing an event loop is magic; wrap it in a sync function that calls `asyncio.run` |
 | annotation = `Literal['a', 'b']` (3.8+) | `validate('a', 'b')`, at every annotation site--recognized through the sys.modules probe, never an import of `typing` (Larry, 2026-09-10).  `validate` offers its values to completion |
 | annotation = `X | None` (builtin union, 3.10+) | the converter is X--the None arm is the type checker's (it's the default's type).  Only the BUILTIN spelling per the house typing stance; `typing.Optional`/`typing.Union` stay unsupported, and a union of two real types (`int | str`) is refused by name (fixed 2026-09-03, Sol review #4) |
@@ -784,10 +785,14 @@ oparg of a required boolean option--a keyword-only `bool` with no
 default, which can't be a flag (presence says nothing) and so takes
 one.  `*args` reads a sequence (v1 refused); `list[T]`,
 `dict[K, V]`, tuple slots, and multi-operand converters read the
-obvious shapes.  `Option`/`MultiOption` classes read naturally: arity-1
-occurrences are scalars, arity-k are k-sequences, arity-0 reads a
-bool (`Option`) or a count (`MultiOption`); `MultiOption` values
-are sequences of occurrences.  Options keep their defaults under `read_iterable`--a
+obvious shapes. `Option`/`MultiOption` methods have the normal recursive Plan
+grammar, not a separate list of leaf converters. Each occurrence has a fresh
+Invocation, bound to a fresh Option instance or a shared MultiOption instance.
+Structured occurrences are mappings
+by parameter name or argument sequences; a single parameter also accepts a scalar.
+Option values are sequences of occurrences; operand-less, option-less methods
+used as options also accept a nonnegative count. Typed-source conversion rules
+apply throughout, including nested Option methods. Options keep their defaults under `read_iterable`--a
 sequence has no names.  `read_iterable` is **row-oriented** (v1's
 corpus): one call per row, results listed, empty rows skipped;
 keyword-only parameters and `**kwargs` can't be position-fed and

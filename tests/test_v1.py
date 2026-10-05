@@ -1700,7 +1700,7 @@ class SmokeTests(AppealTestsBase):
 
     def test_custom_option(self):
         class MyOption(appeal.Option):
-            def init(self, default):
+            def __init__(self, default):
                 self.value = default
 
             def option(self, value:int=0):
@@ -2966,7 +2966,7 @@ class ConfigFileReadingTests(AppealTestsBase):
         # sequences of sequences--so the rejection moved from
         # build time to read time, still loud, still saying why)
         class TwoParam(appeal.MultiOption):
-            def init(self, default=None):
+            def __init__(self, default=None):
                 self.results = []
             def option(self, x:int, y:int):
                 self.results.append((x, y))
@@ -2978,7 +2978,7 @@ class ConfigFileReadingTests(AppealTestsBase):
             self.app.read_mapping(cfg, {'pairs': [1, 2, 3]})
         msg = str(cm.exception)
         self.assertIn("TwoParam", msg)
-        self.assertIn("occurrence takes 2 values", msg)
+        self.assertIn("expected a mapping or a sequence", msg)
 
 
 class ConverterVocabularyTests(AppealTestsBase):

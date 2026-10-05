@@ -24,6 +24,259 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_option_finalizes_only_after_all_occurrences(self):
+        for base in (appeal.Option, appeal.MultiOption):
+            for count in (1, 2, 3):
+                with self.subTest(base=base.__name__, count=count):
+                    events = []
+                    class Record(base):
+                        def __init__(self, default):
+                            events.append('init')
+                        def option(self, value: int):
+                            events.append(('option', value))
+                            self.value = value
+                        def __call__(self):
+                            events.append('call')
+                            return self.value
+                    app = appeal.Appeal(name='tool', default_mappings=None)
+                    @app.precommand()
+                    def command(*, record: Record = None):
+                        return record
+                    argv = []
+                    expected = []
+                    for value in range(count):
+                        argv.extend(('--record', str(value)))
+                        if base is appeal.Option or value == 0:
+                            expected.append('init')
+                        expected.append(('option', value))
+                    expected.append('call')
+                    self.assertEqual(app.process(argv).result, count - 1)
+                    self.assertEqual(events, expected)
+
+    def test_later_nested_option_does_not_hide_an_unrelated_error(self):
+        for base in (appeal.Option, appeal.MultiOption):
+            with self.subTest(base=base.__name__):
+                class Record(base):
+                    def option(self, name, *, label=None):
+                        self.value = name, label
+                    def __call__(self):
+                        return self.value
+                app = appeal.Appeal(name='tool', default_mappings=None)
+                @app.precommand()
+                def command(*, record: Record = None, number: int = 0):
+                    return record, number
+                # No promised order between unrelated converters; the bad
+                # number must still be rejected, even with a later nested option.
+                with self.assertRaises(appeal.UsageError):
+                    app.process(['--record', 'a', '--number', 'bad',
+                                 '--label', 'later'])
+
+    def test_option_and_multioption_receiver_lifetimes(self):
+        for base in (appeal.Option, appeal.MultiOption):
+            with self.subTest(base=base.__name__):
+                instances = []
+                rendered = []
+                def point(x: int, y: int):
+                    return x, y
+                class Record(base):
+                    def __init__(self, default):
+                        self.default = default
+                        self.calls = []
+                        self.label = None
+                        instances.append(self)
+                    def option(self, position: point, *, label=None):
+                        self.calls.append(position)
+                        if label is not None:
+                            self.label = label
+                    def __call__(self):
+                        rendered.append(self)
+                        return tuple(self.calls), self.label
+                app = appeal.Appeal(name='tool', default_mappings=None)
+                @app.precommand()
+                def command(*, record: Record = 'omitted'):
+                    return record
+                self.assertEqual(app.process([]).result, 'omitted')
+                self.assertEqual(instances, [])
+                self.assertTrue(appeal.is_option(Record))
+                self.assertEqual(appeal.is_multioption(Record),
+                                 base is appeal.MultiOption)
+                expected = ((((1, 2), (3, 4)), 'first')
+                            if base is appeal.MultiOption else (((3, 4),), None))
+                for source in ('argv', 'mapping', 'config'):
+                    with self.subTest(source=source):
+                        instances.clear()
+                        rendered.clear()
+                        data = {'record': [
+                            {'position': {'x': 1, 'y': 2}, 'label': 'first'},
+                            {'position': {'x': 3, 'y': 4}}]}
+                        if source == 'argv':
+                            result = app.process([
+                                '--record', '1', '2', '--label', 'first',
+                                '--record', '3', '4']).result
+                        elif source == 'mapping':
+                            result = app.read_mapping(command, data)
+                        else:
+                            app.config = data
+                            result = app.process([]).result
+                        self.assertEqual(result, expected)
+                        self.assertEqual(len(instances),
+                                         1 if base is appeal.MultiOption else 2)
+                        self.assertEqual(rendered, [instances[-1]])
+                        self.assertTrue(all(i.default == 'omitted' for i in instances))
+                        self.assertEqual(instances[-1].calls,
+                                         [(1, 2), (3, 4)] if base is appeal.MultiOption
+                                         else [(3, 4)])
+
+    def test_discarded_option_is_validated_but_not_rendered(self):
+        accepted = []
+        rendered = []
+        class Record(appeal.Option):
+            def option(self, value: int):
+                if value < 0:
+                    raise ValueError('negative record')
+                accepted.append(value)
+                self.value = value
+            def __call__(self):
+                rendered.append(self.value)
+                if self.value == 1:
+                    raise AssertionError('discarded instance was rendered')
+                return self.value
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, record: Record = None):
+            return record
+        with self.assertRaisesRegex(appeal.UsageError, 'negative record'):
+            app.process(['--record', '-1', '--record', '2'])
+        self.assertEqual(accepted, [])
+        self.assertEqual(rendered, [])
+        self.assertEqual(app.process(['--record', '1', '--record', '2']).result, 2)
+        self.assertEqual(accepted, [1, 2])
+        self.assertEqual(rendered, [2])
+
+    def test_option_method_variadic_and_nested_option_grammar(self):
+        class Words(appeal.Option):
+            def __init__(self, default):
+                self.values = []
+            def option(self, first='default', *rest):
+                self.values.append((first, rest))
+            def __call__(self):
+                return self.values
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, words: Words = None):
+            return words
+        self.assertEqual(app.process(['--words']).result, [('default', ())])
+        self.assertEqual(app.process(['--words', 'a', 'b', 'c']).result,
+                         [('a', ('b', 'c'))])
+        self.assertEqual(app.process(['--words', '--']).result, [('default', ())])
+
+        def details(level: int, *, tagged=False):
+            return level, tagged
+        class Records(appeal.MultiOption):
+            def __init__(self, default):
+                self.values = []
+            def option(self, name, *, details: details = None):
+                self.values.append((name, details))
+            def __call__(self):
+                return self.values
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, record: Records = None):
+            return record
+        expected = [('a', (3, True)), ('b', None)]
+        self.assertEqual(app.process(['--record', 'a', '--details', '3', '--tagged',
+                                     '--record', 'b']).result, expected)
+        self.assertEqual(app.read_mapping(command, {'record': [
+            {'name': 'a', 'details': {'level': 3, 'tagged': True}},
+            {'name': 'b'}]}), expected)
+
+    def test_option_bad_earlier_occurrence_is_not_discarded(self):
+        seen = []
+        class Last(appeal.Option):
+            def __init__(self, default):
+                self.value = default
+            def option(self, value: int):
+                seen.append(value)
+                self.value = value
+            def __call__(self):
+                return self.value
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, number: Last = None):
+            return number
+        with self.assertRaises(appeal.UsageError):
+            app.process(['--number', 'bad', '--number', '2'])
+        self.assertEqual(seen, [])
+        self.assertEqual(app.process(['--number', '1', '--number', '2']).result, 2)
+        self.assertEqual(seen, [1, 2])
+
+    def test_option_method_uses_recursive_plan_and_fresh_occurrences(self):
+        events = []
+        def point(x: int, y: int):
+            events.append(('point', x, y))
+            return x, y
+        class Points(appeal.MultiOption):
+            def __init__(self, default):
+                events.append(('init', default))
+                self.values = []
+            def option(self, location: point, *, relative=False):
+                events.append(('option', location, relative))
+                self.values.append((location, relative))
+            def __call__(self):
+                events.append(('render',))
+                return self.values
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, point: Points = None):
+            return point
+        rule = app.plan.options[0]
+        self.assertIsInstance(rule.child, frontend.MethodPlan)
+        self.assertIs(rule.child.callable, Points.option)
+        self.assertIs(rule.child.slots[0].child.callable, point)
+        self.assertEqual(rule.child.maximum, 2)
+        self.assertEqual(app.process([
+            '--point', '10', '20', '--relative', '--point', '30', '40']).result,
+            [((10, 20), True), ((30, 40), False)])
+        self.assertEqual([e[0] for e in events],
+                         ['init', 'point', 'option', 'point', 'option', 'render'])
+        events.clear()
+        self.assertIsNone(app.process([]).result)
+        self.assertEqual(events, [])
+        data = {'point': [{'location': {'x': 10, 'y': 20}, 'relative': True},
+                          {'location': {'x': 30, 'y': 40}}]}
+        self.assertEqual(app.read_mapping(command, data),
+                         [((10, 20), True), ((30, 40), False)])
+        schema = app.schema('appeal', '1.0')['options'][0]['group']
+        self.assertEqual(schema['operands'][0]['group']['operand_counts']['valid'], [2])
+        self.assertEqual(schema['options'][0]['name'], 'relative')
+        self.assertIn('--relative', app.plan.usage())
+        self.assertIn('--relative', app.complete(['--point', '10', '20'], '--'))
+        with self.assertRaises(appeal.UsageError):
+            app.process(['--point', '1'])
+        with self.assertRaises(appeal.UsageError):
+            app.process(['--point=1'])
+
+    def test_option_occurrences_validate_required_nested_options(self):
+        seen = []
+        class Records(appeal.MultiOption):
+            def __init__(self, default):
+                self.values = []
+            def option(self, value: int, *, label: str):
+                seen.append((value, label))
+                self.values.append((value, label))
+            def __call__(self):
+                return self.values
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(*, record: Records = None):
+            return record
+        with self.assertRaises(appeal.UsageError):
+            app.process(['--record', '1', '--record', '2', '--label', 'second'])
+        self.assertEqual(seen, [])
+        self.assertEqual(app.process(['--record', '1', '--label', 'first',
+                                     '--record', '2', '--label', 'second']).result,
+                         [(1, 'first'), (2, 'second')])
+
     def test_head_counts_match_greedy_parsing(self):
         def pair(a: int, b: int):
             return a, b
@@ -1155,7 +1408,7 @@ class StructuredInputTests(unittest.TestCase):
     def test_option_occurrences_are_built_before_initializing_the_fold(self):
         events = []
         class collect(appeal.MultiOption):
-            def init(self, default):
+            def __init__(self, default):
                 events.append('init')
             def option(self, value, required):
                 events.append((value, required))

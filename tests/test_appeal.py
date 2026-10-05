@@ -686,7 +686,7 @@ def test_multioption_fold():
     from appeal import MultiOption
 
     class Tags(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.values = list(default) if default else []
         def option(self, tag):
             self.values.append(tag)
@@ -694,7 +694,7 @@ def test_multioption_fold():
             return tuple(self.values)
 
     class Points(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.pts = []
         def option(self, x: int, y: int):
             self.pts.append((x, y))
@@ -716,7 +716,7 @@ def test_multioption_fold():
     got = run_both(f, ['op', '--pt', '3', '4', '--pt', '5', '6'])
     assert got == ('ok', ('op', ('seed',), [(3, 4), (5, 6)])), got
     got = run_both(f, ['op', '--pt', '3'])                 # starved occurrence
-    assert got[0] == 'usage' and '2 values' in got[1], got
+    assert got[0] == 'usage' and 'takes 2' in got[1], got
     got = run_both(f, ['op', '--pt=3'])                    # '=' needs arity 1
     assert got[0] == 'usage', got
     got = run_both(f, ['op', '--pt', 'x', 'y'])            # conversion errors
@@ -725,7 +725,7 @@ def test_multioption_fold():
 def test_multioption_zero_arity():
     from appeal import MultiOption
     class Verbosity(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.level = default
         def option(self):
             self.level += 1
@@ -994,16 +994,12 @@ def test_multiparam_option_converters():
     assert got == ('ok', (('c', 'd'), None)), got
 
 def test_option_class_repetition():
-    # DELIBERATE v1 -> v2 DIVERGENCE (ruled 2026-07-09): Option
-    # is repeatable--option() called once per occurrence, exactly
-    # as you'd think.  MultiOption is an alias of Option now.  (v1's
-    # at-most-once StrictOption was removed 2026-08-22: no demand, no
-    # precedent in argparse/click.)
+    # Each Option occurrence owns a fresh receiver; the last value wins.
     from appeal import MultiOption, Option
-    assert MultiOption is Option
+    assert MultiOption is not Option
 
     class Where(Option):
-        def init(self, default):
+        def __init__(self, default):
             self.calls = []
         def option(self, x: int, y: int):
             self.calls.append((x, y))
@@ -2149,13 +2145,13 @@ def test_one_char_option_names_get_no_long_option():
 def test_multioption_refusals_are_named():
     from appeal import MultiOption
     class Tags(MultiOption):
-        def init(self, default): pass
+        def __init__(self, default): pass
         def option(self, tag): pass
         def __call__(self): pass
     # single-arity Option classes work positionally (v1's corpus:
     # mapping readers feed them sequences of occurrences)
     class Collect(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.values = []
         def option(self, tag):
             self.values.append(tag)
@@ -2170,7 +2166,7 @@ def test_multioption_refusals_are_named():
     # hand them sequences of sequences (v1's corpus; a lone
     # command-line token that reaches one fails loudly)
     class Pairs(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.values = []
         def option(self, x: int, y: int):
             self.values.append((x, y))
@@ -2185,22 +2181,16 @@ def test_multioption_refusals_are_named():
     got = run_both(positional2, ['token'])
     assert got[0] == 'usage', got
     class Fancy(MultiOption):
-        def init(self, default): pass
+        def __init__(self, default): pass
         def option(self, tag='x'): pass
         def __call__(self): pass
     def f(*, t: Fancy = None):
         pass
-    # an optional option() parameter is legal as an option--its
-    # operand consumes greedily (v1)--but stays refused as a
-    # positional fold
+    # Both positions now use the normal recursive method grammar.
     build_plan(f)
     def positional3(p: Fancy):
         pass
-    try:
-        build_plan(positional3)
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError as e:
-        assert 'Fancy' in str(e) and 'default' in str(e)
+    build_plan(positional3)
 
 def test_greedy_opargs():
     # the famous make -j (v1, probed): an option's optional operand
@@ -2292,7 +2282,7 @@ def test_greedy_opargs():
     # greedily too (v1, probed)
     from appeal import Option
     class Where(Option):
-        def init(self, default):
+        def __init__(self, default):
             self.value = default
         def option(self, x, y='Y'):
             self.value = (x, y)
@@ -2305,7 +2295,7 @@ def test_greedy_opargs():
     got = run_both(locate, ['-w', 'p', 'q'])
     assert got == ('ok', ('A', ('p', 'q'))), got
     got = run_both(locate, ['-w'])
-    assert got[0] == 'usage' and 'requires a value' in got[1], got
+    assert got[0] == 'usage' and 'takes 1 or 2' in got[1], got
 
 
 def test_options_inside_converters():
@@ -3161,14 +3151,14 @@ def test_completion():
 def test_read_mapping_option_classes():
     from appeal import MultiOption, read_mapping
     class Tags(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.values = list(default) if default else []
         def option(self, tag):
             self.values.append(tag)
         def __call__(self):
             return tuple(self.values)
     class Verbosity(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.level = default
         def option(self):
             self.level += 1
@@ -4900,7 +4890,7 @@ def test_nested_completion():
         ['db', 'help', 'status']
 
 
-MCP_MODULE = 'from appeal import MultiOption, accumulator\n\nclass Marks(MultiOption):\n    def init(self, default):\n        self.values = list(default) if default else []\n    def option(self, mark):\n        self.values.append(mark)\n    def __call__(self):\n        return tuple(self.values)\n\ndef add(x: int, y: int):\n    """\n    Adds two integers.\n    """\n    return x + y\n\ndef shout(text, *, times: int = 1, tags: accumulator[str] = (),\n          marks: Marks = ()):\n    return (\' \'.join([text.upper()] * times)\n            + \'\'.join(f\' #{t}\' for t in tags)\n            + \'\'.join(f\' !{m}\' for m in marks))\n'
+MCP_MODULE = 'from appeal import MultiOption, accumulator\n\nclass Marks(MultiOption):\n    def __init__(self, default):\n        self.values = list(default) if default else []\n    def option(self, mark):\n        self.values.append(mark)\n    def __call__(self):\n        return tuple(self.values)\n\ndef add(x: int, y: int):\n    """\n    Adds two integers.\n    """\n    return x + y\n\ndef shout(text, *, times: int = 1, tags: accumulator[str] = (),\n          marks: Marks = ()):\n    return (\' \'.join([text.upper()] * times)\n            + \'\'.join(f\' #{t}\' for t in tags)\n            + \'\'.join(f\' !{m}\' for m in marks))\n'
 
 
 def _drive_mcp(script_path, requests):
@@ -6987,7 +6977,7 @@ def test_stringized_annotations_refused():
     # annotation read; same refusal
     import appeal as _appeal
     class Tally(_appeal.MultiOption):
-        def init(self, default): self.v = []
+        def __init__(self, default): self.v = []
         def option(self, n: "int"): self.v.append(n)
         def __call__(self): return self.v
     def uses(*, t: Tally = ()):
@@ -8437,8 +8427,6 @@ def test_readme_examples():
 def test_temporary_compatibility_aliases():
     import appeal
     for old, current in (
-        ('MultiOption', 'Option'),
-        ('is_multioption', 'is_option'),
         ('AppealUsageError', 'UsageError'),
         ('AppealDataError', 'DataError'),
         ('AppealConfigurationError', 'ConfigurationError'),

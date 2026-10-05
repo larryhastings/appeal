@@ -459,7 +459,7 @@ def test_schema_branches():
     from appeal.schema import mcp_input_schema
 
     class Fancy(appeal.Option):
-        def init(self, default):
+        def __init__(self, default):
             self.value = default
         def option(self, x: int):
             self.value = x
@@ -621,16 +621,16 @@ def test_read_option_kinds():
 def test_read_fold_options():
     from appeal import read_mapping
 
-    class Bump(appeal.Option):
-        def init(self, default):
+    class Bump(appeal.MultiOption):
+        def __init__(self, default):
             self.n = 0
         def option(self):
             self.n += 1
         def __call__(self):
             return self.n
 
-    class Where(appeal.Option):
-        def init(self, default):
+    class Where(appeal.MultiOption):
+        def __init__(self, default):
             self.spots = []
         def option(self, x: int, y: int):
             self.spots.append((x, y))
@@ -645,7 +645,7 @@ def test_read_fold_options():
     assert read_mapping(cmd, {}) == (0, None)
     for bad, complaint in (({'bump': 'x'}, 'count'),
                            ({'where': 9}, 'sequence of occurrences'),
-                           ({'where': [[1]]}, 'sequence of 2')):
+                           ({'where': [[1]]}, "'y' is next")):
         try:
             read_mapping(cmd, bad)
             assert False, 'expected AppealDataError for %r' % (bad,)
@@ -656,8 +656,8 @@ def test_read_fold_options():
 def test_read_fold_top_level():
     from appeal import read_mapping
 
-    class Where(appeal.Option):
-        def init(self, default):
+    class Where(appeal.MultiOption):
+        def __init__(self, default):
             self.rows = []
         def option(self, x: int, y: int = 0):
             self.rows.append((x, y))
@@ -1983,8 +1983,8 @@ def test_load_without_pathlib():
 def test_config_inject_shapes():
     # every option kind's config shaping, through the whole
     # pipeline (defaults < config < argv)
-    class Add(appeal.Option):
-        def init(self, default):
+    class Add(appeal.MultiOption):
+        def __init__(self, default):
             self.total = 0
         def option(self, v: int):
             self.total += v
@@ -2360,8 +2360,8 @@ def test_build_fold_leaf_shapes():
     # occurrences roll through option()
     from appeal import read_mapping
 
-    class Bump(appeal.Option):
-        def init(self, default):
+    class Bump(appeal.MultiOption):
+        def __init__(self, default):
             self.n = 0
         def option(self):
             self.n += 1
@@ -2369,7 +2369,7 @@ def test_build_fold_leaf_shapes():
             return self.n
 
     class Move(appeal.Option):
-        def init(self, default):
+        def __init__(self, default):
             self.spot = None
         def option(self, x: int, y: int):
             self.spot = (x, y)
@@ -2389,14 +2389,13 @@ def test_build_fold_leaf_shapes():
         assert 'y' in str(e), e
 
 
-def test_build_fold_element_multiparam_refused():
-    # a fold element must be a single leaf: a two-operand
-    # converter inside option() is refused by name
+def test_build_fold_element_multiparam():
+    # An option method's child is a normal recursive Plan.
     def pairfn(a: int, b: int):
         return (a, b)
 
     class W(appeal.Option):
-        def init(self, default):
+        def __init__(self, default):
             pass
         def option(self, spot: pairfn):
             pass
@@ -2405,11 +2404,8 @@ def test_build_fold_element_multiparam_refused():
 
     def f(*, w: W = None):
         return w
-    try:
-        build_plan(f)
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError:
-        pass
+    plan = build_plan(f)
+    assert plan.options[0].child.slots[0].child.callable is pairfn
 
 
 def test_build_completions_and_probe_fallback():
@@ -2497,7 +2493,7 @@ def test_build_override_validation_and_names():
 
 def test_build_var_positional_option_class_refused():
     class Bump(appeal.Option):
-        def init(self, default):
+        def __init__(self, default):
             pass
         def option(self):
             pass
@@ -2606,8 +2602,7 @@ def test_codegen_option_group_counts():
 
 
 def test_option_abc_and_predicates():
-    o = appeal.Option()
-    assert o.init(None) is None
+    o = appeal.Option(None)
     for method in (o.option, o):        # render is __call__ now
         try:
             method()
@@ -2619,7 +2614,7 @@ def test_option_abc_and_predicates():
 def test_windowed_option_kinds():
     # per-window merging: an Option (last-wins), flags, accumulation
     class At(appeal.Option):
-        def init(self, default):
+        def __init__(self, default):
             self.v = default
         def option(self, v: int):
             self.v = v
@@ -3471,7 +3466,7 @@ def test_read_fold_mapping_occurrence_lenient():
     # occurrences under strict=False--lenient reading drops the
     # unrecognized key instead of raising
     class acc(appeal.MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.values = []
         def option(self, a: int, b: int = 0):
             self.values.append((a, b))
@@ -3544,7 +3539,7 @@ def test_astra_r01_backend_reads_only_the_plan():
     if sys.version_info >= (3, 9):
         from typing import Annotated
         class Sum(appeal.Option):
-            def init(self, default):
+            def __init__(self, default):
                 self.value = 0
             def option(self, value: Annotated[str, int]):
                 self.value += value
@@ -3576,10 +3571,8 @@ def test_astra_r03_no_user_code_before_the_line_scans():
         pass
     assert events == []
     class Bump(appeal.Option):
-        def __init__(self):
+        def __init__(self, default):
             events.append('construct')
-        def init(self, default):
-            pass
         def option(self):
             pass
         def __call__(self):
@@ -5028,7 +5021,7 @@ class Sneaky(dict):
         return '{}'
 
 class PtOpt(appeal.Option):
-    def init(self, default):
+    def __init__(self, default):
         self.v = dict(default) if default else {}
     def option(self, k, v):
         self.v[k] = v
@@ -5079,7 +5072,7 @@ def test_oparg_name_fallbacks():
     # a MultiOption whose option() takes several operands: each oparg
     # is named after its converter type
     class Pair(appeal.MultiOption):
-        def init(self, default): self.v = []
+        def __init__(self, default): self.v = []
         def option(self, a: int, b: int): self.v.append((a, b))
         def __call__(self): return self.v
     def cmd(*, p: Pair = []):
@@ -5352,11 +5345,11 @@ def test_backend_more_errors():
     def cp(gg: HasPt, x='x'):
         return x
     assert both2(cp, ['--pt', '1']) == \
-        ('usage', "option '--pt' requires 2 values")
+        ('usage', "option '--pt' takes 2")
     # a fold with an OPTIONAL oparg tail: minimum met at end-of-line breaks
     # out cleanly (no error) rather than demanding the optional operand
     class Pair(MultiOption):
-        def init(self, default):
+        def __init__(self, default):
             self.v = []
         def option(self, a, b=''):
             self.v.append((a, b))
@@ -5378,7 +5371,7 @@ def test_backend_more_errors():
     def gp(p: parent = None, y='y'):
         return (p, y)
     assert both2(gp, ['--pt', '1']) == \
-        ('usage', "option '--pt' requires 2 values")
+        ('usage', "option '--pt' takes 2")
     def enfant2(*, pr: Pair = []):
         return pr
     def parent2(e: enfant2 = None):

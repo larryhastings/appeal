@@ -1453,9 +1453,20 @@ Annotate a parameter with one of these to shape its conversion.
   stdin/stdout), handed to your function open. Closing it is yours, and
   always *safe*: on `-`, close flushes and goes inert instead of closing
   the process's real stream.
-* `appeal.Option` (alias `appeal.MultiOption`) — the base class for writing
-  your own option converters; `is_option()` / `is_multioption()` test an
-  annotation.
+* `appeal.Option` — the base class for writing your own option converters.
+  Its `option()` method has the normal recursive converter
+  grammar: annotations may consume multiple operands, keyword-only parameters
+  introduce options, and defaults and `*args` work normally. Each occurrence
+  gets a fresh object, initialized by `__init__(default)`. Appeal calls
+  `option(...)` for every occurrence, then calls `__call__()` only on the last
+  object to obtain the value for the parent. Put per-occurrence validation in
+  `option()` and final work in `__call__()`. Nested converters still run to
+  supply arguments to every occurrence, including discarded ones.
+* `appeal.MultiOption` — an `Option` subclass with a different lifetime:
+  one object receives all `option(...)` calls in command-line order, then
+  `__call__()` produces its final value. Use it for counters and accumulators.
+  `is_option()` recognizes both classes; `is_multioption()` recognizes only
+  `MultiOption` subclasses. Neither class is instantiated for an omitted option.
 
 ### Custom validators
 
@@ -1525,16 +1536,20 @@ settles the remaining decisions.
   Mapping input follows the underlying type's rules: use real numbers and
   booleans, not their string spellings. Text sources still parse strings.
 * **`Option` now accepts repeated occurrences.** In 0.6.4, `Option` rejected
-  repetition and `MultiOption` accepted it. In 1.0, one instance receives
-  every occurrence through `option()`, and `__call__()` returns its final
-  value. Your implementation decides whether to accumulate or replace values.
-* **`MultiOption` is a temporary alias for `Option`.** Change
-  `class Collect(appeal.MultiOption)` to `class Collect(appeal.Option)`;
-  this name change does not alter 1.0 behavior. See the shared temporary
-  compatibility policy below.
+  repetition. In 1.0, each occurrence constructs a fresh object and runs
+  `option(...)`. All occurrences are validated, but only the last object is
+  finalized with `__call__()`. `MultiOption` remains a distinct, permanent class: it shares one object
+  across occurrences and renders once after all its `option(...)` calls.
 * **Custom `Option` construction no longer receives `(parameter, appeal)`.**
-  If you overrode that constructor, update it for zero-argument construction.
-  `init(default)` remains the hook for receiving the parameter's default.
+  Rename `init(default)` to `__init__(default)` in both `Option` and
+  `MultiOption` subclasses. Appeal no longer calls an `init` hook. If you
+  overrode the old framework constructor, replace it with this new signature;
+  the object no longer owns internal parser state.
+* **Option methods follow the same typed-input rules as other converters.**
+  Mapping/config occurrences accept mappings by parameter name or argument
+  sequences, recursively. Supply integers for `int` annotations, not numeric
+  strings; the rewrite's positional Option shortcut that silently converted
+  these strings has been removed. Text inputs still parse strings normally.
 * **`@app.unnested()` is now `@app.flattened()`.** Rename the decorator;
   the old name is removed. Converter mappings are nested by default, and
   flattening must be explicitly declared. The rewrite's automatic acceptance
@@ -1565,8 +1580,6 @@ New code should use the current spellings.
 
 | Temporary API | Current API |
 | --- | --- |
-| `MultiOption` | `Option` |
-| `is_multioption` | `is_option` |
 | `app.global_command()` | `app.precommand()` |
 | `app.default_command()` | `app.default()` |
 | `app.parameter(...)` | `app.argument(...)` |

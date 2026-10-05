@@ -23,9 +23,9 @@
 from collections.abc import Mapping, Sequence
 
 from .frontend import build_plan
-from .frontend import Terminal, NO_DEFAULT, Plan, Nullary, Value, Slot
+from .frontend import Terminal, NO_DEFAULT, Plan, Nullary, Value, Slot, Fold, OptionValuePlan
 from .converters import boolean, Validator
-from .backend import Invocation, DeferredValue
+from .backend import Invocation, DeferredValue, _Fold, _FoldOccurrence
 from . import (
     AppealConfigurationError, AppealDataError, is_option, _r, escaped,
     )
@@ -47,7 +47,8 @@ class ConfigValue(DeferredValue):
         target = self.target
         try:
             if isinstance(target, Slot):
-                self.value = _convert(target.child.converter, self.raw, self.path)
+                self.value = _Reader(self.strict).operand(
+                    target.child, self.raw, self.path, False)()
             elif target.is_flag:
                 _read_bool(self.raw, self.path)
                 self.value = target.present
@@ -182,52 +183,15 @@ def _atomic_option_value(o, value, path, text=False):
         if o.converters[0] is tuple:
             return tuple(converted)
         return o.converters[0](*converted)
-    if getattr(o.converters[0], 'mapping', False):
-        # the mapping MultiOption (dict[K, V]'s mechanism): config
-        # supplies a whole dict, not KEY=VALUE tokens, so read it as
-        # one--the K/V converters live on the parameterized class
-        if not isinstance(value, Mapping):
-            _fail(f"expected a mapping, got {value!r}", path)
-        cls = o.converters[0]
-        return {_convert(cls._key_converter, k, path, text):
-                _convert(cls._value_converter, v, path, text)
-                for k, v in value.items()}
-    # Option classes: init/option/render, driven by the mapping's
-    # shapes.  arity 1: a scalar per occurrence; arity k: a
-    # k-sequence; arity 0: a count.  An Option reads a sequence of
-    # occurrences.
-    cls = o.converters[0]
-    element_converters = o.converters[1:]
-    arity = len(element_converters)
+    raise AssertionError('unknown atomic option')
 
-    def occurrence_args(occurrence, where):
-        if arity == 0:
-            return ()
-        if arity == 1:
-            # an occurrence is a sequence of its arguments; for one
-            # argument the bare value is accepted too
-            if _is_sequence(occurrence) and len(occurrence) == 1:
-                occurrence = occurrence[0]
-            return (_convert(element_converters[0], occurrence, where, text),)
-        if not _is_sequence(occurrence) or len(occurrence) != arity:
-            _fail(f"expected a sequence of {arity}", where)
-        return tuple(_convert(c, v, where, text)
-                     for c, v in zip(element_converters, occurrence))
 
-    if arity == 0:
-        if not isinstance(value, int) or value < 0:
-            _fail(f"expected a count, got {value!r}", path)
-        occurrences = [()] * value
-    elif _is_sequence(value):
-        occurrences = list(value)
-    else:
-        _fail(f"expected a sequence of occurrences, got {value!r}", path)
-
-    instance = cls()
-    instance.init(o.default)
-    for occurrence in occurrences:
-        instance.option(*occurrence_args(occurrence, path))
-    return instance()
+def _mapping_option_value(cls, value, path, text):
+    if not isinstance(value, Mapping):
+        _fail(f"expected a mapping, got {value!r}", path)
+    return {_convert(cls._key_converter, k, path, text):
+            _convert(cls._value_converter, v, path, text)
+            for k, v in value.items()}
 
 
 def _vet_keys(plan, mapping, path):
@@ -280,12 +244,46 @@ class _Reader:
     def operand(self, child, value, path, text):
         if isinstance(child, Terminal):
             return _InputValue(_convert, child.converter, value, path, text)
+        if isinstance(child, OptionValuePlan):
+            data = value if _is_sequence(value) else [value]
+            return self.fold(child.factory, child, data, None, path, text)
         return self.child(child, value, path, text)
 
     def option(self, rule, value, path, text=False):
+        if isinstance(rule, Fold):
+            cls = rule.converters[0]
+            if getattr(cls, 'mapping', False):
+                return _InputValue(_mapping_option_value, cls, value, path, text)
+            if not rule.child.slots and not rule.child.options:
+                if not isinstance(value, int) or value < 0:
+                    _fail(f"expected a count, got {value!r}", path)
+                value = [()] * value
+            return self.fold(cls, rule.child, value, rule.default, path, text)
         if rule.child is not None:
             return self.child(rule.child, value, path, text)
         return _InputValue(_atomic_option_value, rule, value, path, text)
+
+    def fold(self, cls, plan, data, default, path, text=False):
+        "Read occurrences using the same recursive call builder as other input."
+        if not _is_sequence(data):
+            _fail(f"expected a sequence of occurrences, got {data!r}", path)
+        fold = _Fold(cls, default, path)
+        for index, value in enumerate(data):
+            here = f'{path}[{index}]'
+            if (not isinstance(value, Mapping) and not _is_sequence(value)
+                    and len(plan.slots) != 1):
+                _fail(f"{cls.__name__} expected a mapping or a sequence, got {value!r}", here)
+            if (len(plan.slots) == 1
+                    and isinstance(plan.slots[0].child, OptionValuePlan)
+                    and not isinstance(value, Mapping)):
+                # A nested accumulator's sequence is the one parameter's
+                # value, not a row of parameters for the enclosing call.
+                invocation = self.sequence(plan, [value], here, text)
+            else:
+                invocation = self.child(plan, value, here, text)
+            invocation.prepare()
+            _FoldOccurrence(fold, invocation)
+        return fold
 
     def mapping(self, plan, mapping, path='', text=False, boundary=True):
         # Flat nested input borrows its parent's mapping: siblings' keys
@@ -394,37 +392,12 @@ def _read_sequence(plan, items, path, strict, text=False):
 def _read_fold(cls, data, strict, text=False, decorations=None):
     """
     An Option subclass as the callable: the protocol, read-side--
-    init(default) once, option() per occurrence (an Option reads
-    a sequence of occurrences), render() produces the value.
+    Read a sequence of occurrences through the normal method Plan.
+    Option renders its last object; MultiOption renders its shared object once.
     """
     plan = build_plan(cls.option, name=cls.__name__, method_of=cls.__name__,
                       decorations=decorations)
-    # an Option reads a sequence of occurrences
-    if not _is_sequence(data):
-        raise AppealDataError(
-            f"{escaped(cls.__name__)} repeats; read it from a sequence "
-            f"of occurrences, got {escaped(type(data).__name__)}")
-    reader = _Reader(strict)
-    invocations = []
-    for index, occurrence in enumerate(data):
-        path = f'{cls.__name__}[{index}]'
-        if isinstance(occurrence, Mapping):
-            invocation = reader.mapping(plan, occurrence, path)
-        elif _is_sequence(occurrence):
-            invocation = reader.sequence(plan, list(occurrence), path, text)
-        else:
-            _fail(f"expected a mapping or a sequence, got "
-                  f"{occurrence!r}", path)
-        invocation.prepare()
-        invocations.append(invocation)
-    # No instance construction, init, or option call until every occurrence's
-    # call structure has been checked. The receiver belongs to each Invocation.
-    instance = cls()
-    instance.init(None)
-    for invocation in invocations:
-        invocation.plan_self = instance
-        invocation()
-    return instance()
+    return _Reader(strict).fold(cls, plan, data, None, cls.__name__, text)()
 
 
 def read_mapping(callable, mapping, *, strict=True):

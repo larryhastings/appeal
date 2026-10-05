@@ -135,19 +135,14 @@ class Signature:
         self.parameters = parameters
 
 
-    def operand_converters(self, context, what, skip_self=False,
-                           allow_defaults=False):
+    def operand_converters(self, context, what):
         """
         The per-occurrence operand converters of a callable used as an
         option's grammar: one terminal per parameter, per its
-        annotation.  Returns (converters, minimum): with
-        allow_defaults, trailing parameters may have defaults--those
-        operands are optional, consumed greedily when tokens remain
-        (v1)--and minimum counts the required ones.
+        annotation. Used only for fixed leaf-only value options;
+        recursive grammars, including Option methods, have child Plans.
         """
         parameters = list(self.parameters.values())
-        if skip_self:
-            parameters = parameters[1:]
         converters = []
         minimum = 0
         for parameter in parameters:
@@ -155,10 +150,10 @@ class Signature:
                                       inspect.Parameter.POSITIONAL_OR_KEYWORD):
                 raise AppealConfigurationError(
                     f"{context}: {what} parameter {_r(parameter.name)} must be "
-                    f"positional (fancier signatures await the streaming driver)")
+                    f"positional in a leaf-only value option")
             if parameter.default is inspect.Parameter.empty:
                 minimum += 1
-            elif not allow_defaults:
+            else:
                 raise AppealConfigurationError(
                     f"{context}: {what} parameter {_r(parameter.name)} can't have "
                     f"a default here")
@@ -166,11 +161,6 @@ class Signature:
             if annotation is inspect.Parameter.empty:
                 annotation = str
             annotation = dereference_annotated(annotation)
-            if is_option(annotation):
-                # a nested fold: mapping readers hand it sequences
-                inner, _ = Fold.converters_of(annotation, context)
-                converters.append(Fold.leaf(annotation, inner))
-                continue
             converters.append(_leaf_callable(annotation, context))
         return tuple(converters), minimum
 
@@ -554,10 +544,8 @@ class OptionRule:
             return rule
 
         if is_option(annotation):
-            converters, fold_minimum = Fold.converters_of(
-                annotation, context, allow_defaults=True)
-            return finish(Fold(strings, name, converters, default,
-                               fold_minimum))
+            child = build.under(overlay).method(annotation.option)
+            return finish(Fold(strings, name, (annotation,), default, child))
 
         if (annotation is bool
                 and grammar_default is not inspect.Parameter.empty) or (
@@ -751,34 +739,17 @@ class Value(OptionRule):
 
 
 class Fold(OptionRule):
-    """
-    A MultiOption: (cls, *leaves), each occurrence's opargs folded in
-    by cls.option(); fold_minimum is how many of them are required.
-    """
-    __slots__ = ('fold_minimum',)
+    "A repeatable Option: its child is the full Plan for the option method."
+    __slots__ = ('child',)
     kind = 'fold'
 
-    def __init__(self, strings, name, converters, default, fold_minimum):
+    def __init__(self, strings, name, converters, default, child):
         super().__init__(strings, name, converters, default)
-        self.fold_minimum = fold_minimum
+        self.child = child
 
     @property
     def operand_converters(self):
-        return tuple(self.converters[1:])
-
-    def oparg_names(self):
-        # a fold's per-occurrence opargs are converters[1:]: a counter
-        # has NONE (a counting flag -- no metavar), an accumulator one,
-        # a mapping two.  One oparg is named after the option; several
-        # after their converter types.
-        opargs = self.converters[1:]
-        if len(opargs) == 1:
-            return [self.name]
-        return [getattr(c, '__name__', self.name) for c in opargs]
-
-    @property
-    def engine_converter(self):
-        return self.converters[0]        # the MultiOption class
+        return self.child.operand_converters
 
     @property
     def conjure(self):
@@ -787,72 +758,7 @@ class Fold(OptionRule):
         return {'factory': self.converters[0]}
 
     def _entry(self):
-        n = len(self.converters) - 1
-        m = self.fold_minimum if self.fold_minimum is not None else n
-        return (self.key, self.kind, m, n)
-
-
-    @staticmethod
-    def converters_of(cls, context, allow_defaults=False):
-        """
-        An Option/MultiOption subclass: its option() method's signature
-        defines the option's per-occurrence operands.  Returns
-        (converters, minimum): the class plus one converter per
-        parameter, and how many of those parameters are required.
-        """
-        converters, minimum = inspect.signature(cls.option).operand_converters(
-            context, f'{cls.__name__}.option()', skip_self=True,
-            allow_defaults=allow_defaults)
-        return (cls,) + converters, minimum
-
-    @staticmethod
-    def leaf(cls, converters):
-        """
-        A positional Option/MultiOption: as a terminal converter it folds
-        one occurrence from the command line; mapping readers hand it a
-        whole sequence of occurrences (v1's corpus)--each a sequence in
-        option()'s parameter order, or a mapping keyed by its parameter
-        names.  Only mapping readers can supply multi-parameter
-        occurrences (one command-line token can't); a token that
-        reaches one fails loudly.
-        """
-        elements = converters[1:]
-        parameters = [p for p in
-                      inspect.signature(cls.option).parameters][1:]
-
-        def fold_positional(value):
-            from collections.abc import Mapping as _Mapping
-            if isinstance(value, (list, tuple)):
-                occurrences = list(value)
-            else:
-                occurrences = [value]
-            instance = cls()
-            instance.init(None)
-            for occurrence in occurrences:
-                if not elements:
-                    instance.option()
-                    continue
-                if isinstance(occurrence, _Mapping):
-                    try:
-                        row = [occurrence[name] for name in parameters]
-                    except KeyError as e:
-                        raise ValueError(
-                            f"{escaped(cls.__name__)} occurrence is missing "
-                            f"{_r(e.args[0])}") from None
-                elif len(elements) == 1:
-                    row = [occurrence]
-                else:
-                    row = list(occurrence) if isinstance(
-                        occurrence, (list, tuple)) else None
-                    if row is None or len(row) != len(elements):
-                        raise ValueError(
-                            f"each {escaped(cls.__name__)} occurrence takes "
-                            f"{len(elements)} values")
-                instance.option(*[convert(v) for convert, v
-                                  in zip(elements, row)])
-            return instance()
-        fold_positional.__name__ = cls.__name__
-        return fold_positional
+        return (self.key, self.kind, self.child.minimum, self.child.maximum)
 
 
 class Nullary(OptionRule):
@@ -885,8 +791,7 @@ class GroupOption(OptionRule):
 
     @property
     def operand_converters(self):
-        return tuple(self.converters)    # the group's callable stands for its
-                                         # operands (completion asks it)
+        return self.child.operand_converters
 
     def _entry(self):
         return (self.key, 'group', self.child.minimum, self.child.maximum)
@@ -1326,6 +1231,20 @@ class Plan:
             else:
                 n += s.child.count_terminals()
         return n
+
+    @property
+    def operand_converters(self):
+        "Completion providers in operand order, through the recursive grammar."
+        if (getattr(self.callable, 'completions', None) is not None
+                and self.count_terminals() == 1):
+            return (self.callable,)
+        converters = []
+        for slot in self.slots:
+            if isinstance(slot.child, Terminal):
+                converters.append(slot.child.converter)
+            else:
+                converters.extend(slot.child.operand_converters)
+        return tuple(converters)
 
 
     def greedy_body(self, remaining):
@@ -1933,9 +1852,7 @@ class Plan:
             # so its ValueError becomes a polite UsageError via convert()
             return Terminal(annotation)
         if is_option(annotation):
-            converters, _ = Fold.converters_of(
-                annotation, f"parameter {parameter.name!r}")
-            return Terminal(Fold.leaf(annotation, converters))
+            return OptionValuePlan(annotation, build)
         if getattr(annotation, '__origin__', None) is tuple:
             return TuplePlan(annotation, parameter.name, build)
         if _generic_origin(annotation) is not None:
@@ -2086,6 +2003,8 @@ def _is_option_group(annotation):
             annotation_ = p.annotation
             if annotation_ is not inspect.Parameter.empty:
                 annotation_ = dereference_annotated(annotation_)
+                if is_option(annotation_):
+                    return True
                 if (callable(annotation_)
                         and not _is_leaf(annotation_)
                         and not hasattr(annotation_, 'recipe')
@@ -2529,6 +2448,17 @@ class Build:
             self.memo[callable] = plan
         return plan
 
+    def method(self, callable):
+        "A recursive method Plan whose receiver will be supplied by Invocation."
+        if self.overlay:
+            return MethodPlan(callable, self, binds=None, top=False)
+        key = (callable, 'method')
+        plan = self.memo.get(key)
+        if plan is None:
+            plan = MethodPlan(callable, self, binds=None, top=False)
+            self.memo[key] = plan
+        return plan
+
 
 class SignaturePlan(Plan):
     """
@@ -2871,12 +2801,34 @@ class MethodPlan(SignaturePlan):
     """
     __slots__ = ('binds',)
 
-    def __init__(self, callable, build, *, name=None, binds):
-        super().__init__(callable, build, name=name, top=True, skip_first=True)
+    def __init__(self, callable, build, *, name=None, binds, top=True):
+        super().__init__(callable, build, name=name, top=top, skip_first=True)
         self.binds = binds
 
     def __call__(plan, self, args, kwargs):
         return plan.callable(self, *args, **kwargs)
+
+
+class OptionValuePlan(MethodPlan):
+    "An Option used as an operand: one normal method call produces its value."
+    __slots__ = ('factory',)
+
+    def __init__(self, factory, build):
+        self.factory = factory
+        super().__init__(factory.option, build, name=factory.__name__,
+                         binds=None, top=False)
+
+    @property
+    def key(self):
+        return (self.factory, 'option value')
+
+    def __call__(plan, self, args, kwargs):
+        # A structured reader may supply the receiver for several occurrences.
+        if self is not None:
+            return plan.callable(self, *args, **kwargs)
+        instance = plan.factory(None)
+        plan.callable(instance, *args, **kwargs)
+        return instance()
 
 
 class BoundInnerPlan(ClassPlan):

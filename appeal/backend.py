@@ -12,8 +12,8 @@ from _collections import deque
 
 from . import (quoted, escaped, painted, _r, AppealConfigurationError, ConfigurationError,
                DataError, UsageError, did_you_mean)
-from .converters import convert, Option, verbatim, boolean
-from .frontend import (Terminal, NO_DEFAULT, POSITIONAL_ONLY,
+from .converters import convert, is_multioption, verbatim, boolean
+from .frontend import (Terminal, Fold, NO_DEFAULT, POSITIONAL_ONLY,
                        POSITIONAL_OR_KEYWORD, VAR_POSITIONAL,
                        KEYWORD_ONLY, VAR_KEYWORD, empty)
 
@@ -280,10 +280,8 @@ class OptionInstruction:
         if conv is bool:
             binding = LiveBinding(owner, self.name, self.rule.present, self.rule)
         elif isinstance(conv, type) and issubclass(conv, Converter):
-            binding = GroupBinding(self.owner, self.name, conv, self.strings,
+            binding = GroupBinding(owner, self.name, conv, self.strings,
                                    self.rule)
-        elif isinstance(conv, type) and issubclass(conv, Option):
-            binding = MultiBinding(owner, self.name, self.rule)
         else:
             binding = ValueBinding(owner, self.name, conv, self.rule)
         for string in self.strings:
@@ -322,7 +320,8 @@ class PreOptionInstruction:
             target = _Conjure(self.slot, self.converter_cls, processor.conjured,
                               type(self.owner))
         if self.factory is not None:
-            binding = MultiBinding(target, self.name, self.rule)
+            binding = GroupBinding(target, self.name, converter_for(self.rule.child),
+                                   (self.string,), self.rule)
         elif self.converter is not None:
             binding = ValueBinding(target, self.name, self.converter, self.rule)
         else:
@@ -350,7 +349,8 @@ def _own_shape(converter_cls):
 
 def _capacity(converter_cls):
     "How many operands a group option's converter takes: its plan's slots."
-    return sum(1 for s in converter_cls.plan.slots if not s.repeat)
+    maximum = converter_cls.plan.maximum
+    return float('inf') if maximum is None else maximum
 
 
 def _count_list(counts, unbounded_from=None):
@@ -566,43 +566,51 @@ class _Multi(DeferredValue):
 
 class _Fold(DeferredValue):
     """
-    A fold option's value-in-waiting (counter/accumulator/mapping): the
-    MultiOption is CONSTRUCTED at execute time, at its first occurrence,
-    and fed one occurrence at a time in token order.  Rendered like any
-    deferred value: resolve() renders the MultiOption.
+    Occurrences of an Option, each represented by an ordinary Invocation.
+    MultiOption shares a receiver; Option keeps only the latest receiver.
+    Both render once, after all occurrences have been accepted.
     """
-    __slots__ = ('factory', 'default', 'name', 'instance', 'occurrences', 'value')
+    __slots__ = ('factory', 'default', 'name', 'instance', 'occurrences',
+                 'value', 'shared', 'done')
     def __init__(self, factory, default, name):
         self.factory = factory
         self.default = default
         self.name = name
         self.instance = None
         self.occurrences = []
+        self.shared = is_multioption(factory)
+        self.done = False
     def resolve(self):
+        if self.done:
+            return
         for occurrence in self.occurrences:     # idempotent: a partial
             occurrence.resolve()                # resolve finishes here
-        self.value = self.instance()
+        if self.instance is None and self.shared:
+            self.instance = self.factory(self.default)
+        if self.instance is None:
+            self.value = self.default
+        else:
+            self.value = self.instance()
+        self.done = True
 
 
 class _FoldOccurrence:
     "One occurrence of a fold option: its opargs, applied at execute time."
-    __slots__ = ('fold', 'opargs', 'done')
-    def __init__(self, fold, opargs):
+    __slots__ = ('fold', 'invocation', 'done')
+    def __init__(self, fold, invocation):
         self.fold = fold
-        self.opargs = opargs                    # _Raw records, already pending
+        self.invocation = invocation
         self.done = False
         fold.occurrences.append(self)
     def resolve(self):
         if self.done:
             return
         fold = self.fold
-        if fold.instance is None:
-            fold.instance = fold.factory()      # user code: execute time only
-            fold.instance.init(fold.default)
-        for r in self.opargs:
-            r.resolve()
+        if not fold.shared or fold.instance is None:
+            fold.instance = fold.factory(fold.default)
+        self.invocation.plan_self = fold.instance
         try:
-            fold.instance.option(*[r.value for r in self.opargs])
+            self.invocation()
         except (ValueError, TypeError) as e:    # wrap the option body's error
             raise UsageError(f"{escaped(fold.name)}: {escaped(e)}")
         self.done = True
@@ -749,64 +757,6 @@ class ValueBinding:
         return processor._record(_Multi(constructor, leaves, self.name))
 
 
-def _fold_shape(rule):
-    """
-    A fold option's shape, off its OptionRule: (the MultiOption class,
-    its per-occurrence oparg converters, how many are required, the
-    parameter's default).  converters is (cls, *leaves) on the rule.
-    """
-    leaves = rule.converters[1:]
-    minimum = (rule.fold_minimum if rule.fold_minimum is not None
-               else len(leaves))
-    return rule.converters[0], leaves, minimum, rule.default
-
-
-class MultiBinding:
-    """
-    Invoke -> feed a persistent fold (counter/accumulator/mapping): a
-    _Fold holder in the owner's kwargs, one occurrence record per
-    invocation; the MultiOption is constructed and fed at execute.
-    """
-    __slots__ = ('target', 'name', 'factory', 'converters', 'minimum',
-                 'default', 'rule')
-    def __init__(self, target, name, rule):
-        self.target = target
-        self.name = name
-        self.rule = rule
-        self.factory, self.converters, self.minimum, self.default = \
-            _fold_shape(rule)
-    def invoke(self, processor, value=None, spelling=None):
-        owner = self.target.resolve(processor)
-        name = spelling or self.name
-        values = owner.invocation
-        fold = values.get(self.name)                    # the fold lives in
-        if not isinstance(fold, _Fold):                  # argv replaces config
-            fold = _Fold(self.factory, self.default, self.name)   # any value
-            values[self.name] = fold
-        opargs = []
-        if value is not None:                           # =value / attached
-            if not self.converters:                     # a 0-arity fold (counter)
-                raise UsageError(
-                    f"option {quoted(name, 'option')} doesn't take a value")
-            opargs = [processor._cv(self.converters[0], value, self.name)]
-        else:
-            # grab the required opargs; then any OPTIONAL ones greedily, so long
-            # as a token exists (an Option subclass's `option(x, y='Y')` -- y is
-            # taken if present, defaulted if not).  -- and end-of-line decline.
-            for k, converter in enumerate(self.converters):
-                tok = processor.peek()
-                if tok is None or tok == '--':
-                    if k < self.minimum:
-                        need = self.minimum
-                        raise UsageError(
-                            f"option {quoted(name, 'option')} requires "
-                            f"{'a value' if need == 1 else f'{need} values'}")
-                    break                               # optional tail: stop
-                opargs.append(processor._cv(converter, processor.advance(),
-                                            self.name))
-        processor._record(_FoldOccurrence(fold, opargs))
-
-
 class GroupBinding:
     """
     Invoke -> a converter-group option (`--e1: extras`).  Build the child
@@ -823,6 +773,10 @@ class GroupBinding:
         self.converter_cls = converter_cls
         self.strings = strings
     def invoke(self, processor, value=None, spelling=None):
+        owner = self.owner.resolve(processor)
+        if value is not None and not _capacity(self.converter_cls):
+            raise UsageError(
+                f"option {quoted(spelling or self.name, 'option')} doesn't take a value")
         instance = self.converter_cls()
         instance._optarg = True                     # its operands are option
         if value is not None:                       # opargs (grab greedily); an
@@ -831,7 +785,15 @@ class GroupBinding:
         instance._opt_display = spelling or next(   # name what the user typed;
             (s for s in self.strings if not s.startswith('--')),  # else fall back
             self.strings[0] if self.strings else self.name)       # to a short form
-        self.owner.invocation[self.name] = instance.invocation
+        if isinstance(self.rule, Fold):
+            fold = owner.invocation.get(self.name)
+            if not isinstance(fold, _Fold):
+                fold = _Fold(self.rule.converters[0], self.rule.default, self.name)
+                owner.invocation[self.name] = fold
+            occurrence = _FoldOccurrence(fold, instance.invocation)
+            processor.stack.append(occurrence)
+        else:
+            owner.invocation[self.name] = instance.invocation
         processor.enter(instance)                   # register its options
 
 
@@ -997,7 +959,7 @@ class Engine:
         return self._record(_Raw(converter, text, name))
 
     def resolve(self):
-        "Convert every record, in token order (a bad value raises here)."
+        "Resolve queued records; each call first resolves its own dependencies."
         for record in self.pending:
             record.resolve()
 
@@ -1064,8 +1026,6 @@ class Engine:
         assert binding is not None      # both callers null-check first
         if isinstance(binding, LiveBinding):
             return 0
-        if isinstance(binding, MultiBinding):
-            return len(binding.converters)
         if isinstance(binding, GroupBinding):
             return _capacity(binding.converter_cls)
         if isinstance(binding, ValueBinding) and isinstance(binding.converter,
@@ -1187,6 +1147,10 @@ class Engine:
                 self.stack.pop().register(self)
 
             front = self.stack[-1] if self.stack else None
+            if isinstance(front, _FoldOccurrence):
+                self.stack.pop()
+                self._record(front)
+                continue
             if isinstance(front, RepeatInstruction):
                 self.stack.pop()
                 self.prepend(front.items + [front])       # re-lay for one element
@@ -1267,8 +1231,6 @@ class Engine:
         "Does this option take no oparg (so it can bundle: -vd)?"
         if isinstance(binding, LiveBinding):
             return True
-        if isinstance(binding, MultiBinding):
-            return not binding.converters
         if isinstance(binding, GroupBinding):
             # a group option whose converter consumes NO operands (all its
             # params are options -- the Logging/five_a mixin) is nullary: it
@@ -1313,6 +1275,8 @@ class Engine:
                             f"option {quoted(arg.owner._opt_display, 'option')} takes "
                             f"{_count_list(root.valid_counts, root.unbounded_from)}")
                     self.stack.pop()
+                    if self.stack and isinstance(self.stack[-1], RepeatInstruction):
+                        self.stack.pop()
                     return
                 self.advance()
                 self.stack.pop()

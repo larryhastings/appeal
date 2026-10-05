@@ -39,18 +39,16 @@ def convert(converter, text, name):
 
 class Option:
     """
-    Subclass to define an option with custom behavior.  The
-    protocol (v1's, kept):
+    Subclass to define an option with custom behavior. The protocol:
 
-      * init(default) -- called once, with the parameter's default;
+      * __init__(default) -- initialize a fresh object for each occurrence;
       * option(...)   -- called once per occurrence, in
         command-line order; its signature defines the option's
-        operands (each parameter one operand, converted per its
-        annotation);
-      * __call__()    -- (zero args) the final value passed to the
-        command; renders the accumulated occurrences.  (1.0 renamed
-        this from v1's render(); everything Appeal defers is rendered
-        by calling it.)
+        full recursive grammar (nested converters, defaults, *args,
+        and keyword-only options, just like any other converter);
+      * __call__()    -- (zero args) finalizes only the surviving object,
+        producing the value passed to the parent. Validate each occurrence
+        in option(); discarded objects are never called for their result.
 
     An Option may be given any number of times (ruled 2026-07-09,
     Larry confirmed 2026-09-18: repetition is the norm--getopt,
@@ -58,7 +56,7 @@ class Option:
     is never given, the class is never instantiated: the parameter's
     default passes through untouched.
     """
-    def init(self, default):
+    def __init__(self, default):
         pass
 
     def option(self):
@@ -66,6 +64,18 @@ class Option:
 
     def __call__(self):
         raise NotImplementedError
+
+
+class MultiOption(Option):
+    """An Option sharing one object across occurrences, rendered once at the end.
+
+    __init__(default) runs once; option(...) receives every occurrence in
+    command-line order. Counters and accumulators use this lifetime.
+    """
+
+
+def is_multioption(annotation):
+    return isinstance(annotation, type) and issubclass(annotation, MultiOption)
 
 
 def is_option(annotation):
@@ -335,10 +345,10 @@ def counter(delta=1, clamp=None):
     nothing numeric assumed when you don't use it.
     """
 
-    class Counter(Option):
+    class Counter(MultiOption):
         recipe = True
 
-        def init(self, default):
+        def __init__(self, default):
             self.value = default
 
         def option(self):
@@ -471,7 +481,7 @@ def _accumulator_option(types):
     return namespace['option']
 
 
-class accumulator(Option, metaclass=_Subscriptable):
+class accumulator(MultiOption, metaclass=_Subscriptable):
     """
     A repeatable option collecting values into a list.  Subscript
     for types: accumulator[int] collects ints; accumulator[int, str]
@@ -481,7 +491,7 @@ class accumulator(Option, metaclass=_Subscriptable):
     mechanism, spelled either way.
     """
 
-    def init(self, default):
+    def __init__(self, default):
         self.values = list(default) if default else []
 
     def option(self, value):
@@ -500,7 +510,7 @@ class accumulator(Option, metaclass=_Subscriptable):
         return sub
 
 
-class mapping(Option, metaclass=_Subscriptable):
+class mapping(MultiOption, metaclass=_Subscriptable):
     """
     A repeatable option collecting KEY=VALUE pairs into a dict:
     --define KEY=VALUE.  ONE operand per occurrence, split on the
@@ -519,7 +529,7 @@ class mapping(Option, metaclass=_Subscriptable):
     _key_converter = staticmethod(str)
     _value_converter = staticmethod(str)
 
-    def init(self, default):
+    def __init__(self, default):
         self.values = dict(default) if default else {}
 
     def option(self, item):
