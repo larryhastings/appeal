@@ -733,3 +733,12 @@ This makes the main loop's progression clearer: recognize a word, scan the
 selected command, descend, then decide whether repetition can continue. The
 default-handler construction at the end is still an inline block; this change
 does not claim the whole function's readability review is complete.
+
+### _run_node review: queue the default handler by name
+
+Larry approved _queue_default(line), preferring "queue" to "schedule" because
+there is no time-based scheduling. _run_node retains the visible decision:
+if no command was selected, queue the default. The new method owns eligibility,
+the default Plan's parser construction, and appending the execution step.
+Command-path words still supply the handler's operands. The no-op default still
+queues nothing and leaves the preceding result intact. No behavior change.

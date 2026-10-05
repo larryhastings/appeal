@@ -3561,7 +3561,6 @@ class Appeal:
         command words' config sections (the root splits its own).
         """
         self._finalize()
-        steps = line.steps
         table = self._table()
         # Create every head's state before scanning: an earlier phase may
         # recognize options belonging to its following neighbor.
@@ -3625,29 +3624,26 @@ class Appeal:
                 raise line.unexpected_remainder(self, tok)
 
         if not dispatched:
-            # the line stopped at this node without naming a subcommand of
-            # it: the node's default handler runs, after the head eras (the
-            # root) or after the parent's body (below)--the stock root one
-            # prints the program's usage and command summary (Larry,
-            # 2026-09-09); a command's stock one does nothing (Larry,
-            # 2026-09-18: subcommands are never required).  A handler
-            # applies only where there are subcommands to be missing.
-            # (It runs in pass 3 like any command, so what came before it
-            # on the line--the global command included--has already run.)
-            # The stock nothing schedules nothing: the parent's result
-            # stands as the run's.
-            if self._has_commands and self._default is not run_nothing:
-                dcls = converter_for(self._default_plan())
-                dconv = dcls()
-                # the line is spent: the loop ran out of words (a word this
-                # node can't own was pushed back and returned before this).
-                # The handler's operands are the command words that reach
-                # this node (Larry, 2026-09-18); none of them is a boundary
-                assert not line.words
-                dproc = backend.Engine(deque(self._words()), dconv, ())
-                dproc.parse()
-                steps.append(_Step('default', self, dcls, dconv, dproc))
+            self._queue_default(line)
         return dispatched
+
+    def _queue_default(self, line):
+        """Queue this node's default when input ends without a subcommand.
+
+        Defaults apply only to nodes with commands. The no-op default queues
+        nothing, leaving the parent's result intact. Otherwise the handler runs
+        during execution, after the preceding precommands and command bodies.
+        """
+        if not self._has_commands or self._default is run_nothing:
+            return
+        assert not line.words
+        cls = converter_for(self._default_plan())
+        converter = cls()
+        # Default handlers receive the command-path words, not leftover input.
+        # None of these words is a command boundary for the handler's parser.
+        parser = backend.Engine(deque(self._words()), converter, ())
+        parser.parse()
+        line.steps.append(_Step('default', self, cls, converter, parser))
 
     def main(self, args=None):
         """
