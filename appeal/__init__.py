@@ -1029,6 +1029,84 @@ def _warn_deprecated_options(invoked):
                   file=_sys.stderr)
 
 
+class _EraState:
+    """One parsing phase's state for this command-line invocation.
+
+    Era describes the phase; this object owns its argument collector and the
+    children summoned by options before their positional arguments are scanned.
+    Neighboring phases can therefore borrow its handlers before scan() runs.
+    Scanning schedules a _Step; it never executes user converters.
+    """
+    def __init__(self, node, era, config=None):
+        self.node = node
+        self.era = era
+        self.config = config
+        self.converter = converter_for(era.plan)()
+        self.conjured = {}
+
+    def handlers(self):
+        "Options available before this phase starts scanning."
+        return backend.handlers_of(self.converter, self.conjured)
+
+    def _step(self, parser):
+        era = self.era
+        converter = self.converter
+        cls = type(converter)
+        if era.kind == 'head':
+            return _Step('era', self.node, cls, converter, parser,
+                         plan=era.plan, immediate=era.immediate)
+        if era.kind == 'help':
+            return _Step('help', self.node, cls, converter, parser,
+                         immediate=True, word=era.word)
+        return _Step('command', self.node, cls, converter, parser,
+                     plan=era.plan, word=era.word, callable=era.callable)
+
+    def _apply_config(self):
+        if not self.config:
+            return
+        # Install deferred config values before scanning. Argv replaces them
+        # at the ordinary destinations, without converting overwritten values.
+        era = self.era
+        owner = self.node if era.kind == 'head' else self.node._children[era.word]
+        section = _ConfigSection.from_mapping(
+            era.plan, frozenset(owner._table()), self.config,
+            owner._plan_of, self.node.root.strict)
+        section.apply(self.converter.invocation)
+
+    def _attach_usage(self, error, step):
+        if self.era.kind == 'head':
+            # Precommand failures belong to the program's usage, not a
+            # command whose parsing hasn't started yet.
+            assert error.usage is None
+            error.usage = _global_trailer(self.node)
+            error._resolve(self.node.plan)
+        else:
+            step.attach_usage(error)
+
+    def scan(self, line, commands, *, following=None):
+        handlers, dashdash = line.bled or ({}, False)
+        parser = backend.Engine(line.words, self.converter, commands,
+                                dashdash=dashdash, conjured=self.conjured)
+        step = self._step(parser)
+        try:
+            self._apply_config()
+            parser.enter(self.converter)
+            parser.seed(handlers)
+            if following is not None and following.era.backwards:
+                parser.seed(following.handlers())
+            parser._loop()
+            parser.check_required()
+            self.converter.invocation.prepare()
+        except AppealDataError as error:
+            self._attach_usage(error, step)
+            raise
+        line.dashdash = parser.force_positional
+        line.bled = ((parser.handlers, parser.force_positional)
+                     if self.era.forwards else None)
+        line.tried = parser.handlers
+        line.steps.append(step)
+
+
 class _Step:
     """
     One unit of execution the parcel/scan pass listed: an era (a
@@ -1037,9 +1115,9 @@ class _Step:
     records in token order and calls the converter; the holder's log
     and the class-as-app env are threaded through.
     """
-    __slots__ = ('kind', 'node', 'cls', 'conv', 'proc', 'plan', 'config',
+    __slots__ = ('kind', 'node', 'cls', 'conv', 'proc', 'plan',
                  'immediate', 'word', 'callable', 'done')
-    def __init__(self, kind, node, cls, conv, proc, plan=None, config=None,
+    def __init__(self, kind, node, cls, conv, proc, plan=None,
                  immediate=False, word=None, callable=None):
         self.kind = kind
         self.node = node
@@ -1047,7 +1125,6 @@ class _Step:
         self.conv = conv
         self.proc = proc
         self.plan = plan
-        self.config = config
         self.immediate = immediate
         self.word = word
         self.callable = callable
@@ -3384,74 +3461,6 @@ class Appeal:
                                  word=word, callable=callable))
         return [era.resolve(False, False) for era in eras]
 
-    def _parcel_era(self, era, line, table, conv=None, conjured=None,
-                    ahead=None, config=None):
-        """
-        Parcel one era's tokens onto its converter, list its step, relay
-        what it shares FORWARDS (its options, and the `--` state).  The
-        era removes only what it claims, leaving the next era's tokens
-        or command word in place. conv/conjured: the head builds its
-        converters and conjure stashes ahead of time, so that `ahead`--
-        the next era's (converter, stash), given when this era shares
-        BACKWARDS--can have its handlers registered here before this
-        era parses.  A structural error raises wearing the right usage
-        trailer.
-        """
-        if era.plan is None:                    # the word of a command that
-            return                              # takes something: no tokens of
-                                                # its own, and it always relays
-                                                # into its help/aoo eras
-        cls = converter_for(era.plan)
-        if conv is None:
-            conv = cls()
-        handlers, dashdash = line.bled or ({}, False)   # shared forwards into here
-        proc = backend.Engine(line.words, conv, table,
-                              dashdash=dashdash, conjured=conjured)
-        if era.kind == 'head':
-            step = _Step('era', self, cls, conv, proc, plan=era.plan,
-                         config=config, immediate=era.immediate)
-        elif era.kind == 'help':
-            step = _Step('help', self, cls, conv, proc, immediate=True,
-                         word=era.word)
-        else:
-            step = _Step('command', self, cls, conv, proc, plan=era.plan,
-                         word=era.word, callable=era.callable,
-                         config=config)
-        try:
-            if step.config:
-                # Resolve names once and install deferred config values before
-                # scanning. Argv then writes its ordinary destinations, replacing
-                # config without shifting operand positions or converting losers.
-                owner = self if era.kind == 'head' else self._children[era.word]
-                section = _ConfigSection.from_mapping(
-                    step.plan, frozenset(owner._table()), step.config[0],
-                    owner._plan_of, step.config[1])
-                section.apply(conv.invocation)
-            proc.enter(conv)
-            proc.seed(handlers)
-            if ahead is not None:               # the next era, shared back
-                proc.seed(backend.handlers_of(*ahead))
-            proc._loop()
-            proc.check_required()
-            conv.invocation.prepare()
-        except AppealDataError as e:
-            if era.kind == 'head':
-                # an era-level error (a bad program-wide option, a config
-                # value) wears global usage: the program's usage and its
-                # command summary.  It's born in the scan, before any
-                # deeper site can speak--help's own errors happen at
-                # execute, in pass 2
-                assert e.usage is None
-                e.usage = _global_trailer(self)
-                e._resolve(self.plan)
-            else:
-                step.attach_usage(e)
-            raise
-        line.dashdash = proc.force_positional
-        line.bled = ((proc.handlers, proc.force_positional) if era.forwards
-                     else None)
-        line.tried = proc.handlers
-        line.steps.append(step)
 
     def _split_config(self, mapping):
         """
@@ -3523,24 +3532,18 @@ class Appeal:
         self._finalize()
         steps = line.steps
         table = self._table()
-        strict = self.root.strict
-
-        # the head: converters and conjure stashes built ahead, so an era
-        # whose successor shares BACKWARDS can register the successor's
-        # handlers before it parses
+        # Create every head's state before scanning: an earlier phase may
+        # recognize options belonging to its following neighbor.
         eras = self._head_eras()
         per_plan = {}
         if top:
             own, sections = self._split_config(self.root.config or {})
             per_plan = self._head_config(own)
-        heads = [(era, converter_for(era.plan)(), {}) for era in eras]
-        for ctx, (era, conv, stash) in iterator_context(heads):
-            ahead = None
-            if not ctx.is_last and ctx.next[0].backwards:
-                ahead = ctx.next[1:]                # the successor's conv, stash
-            mapping = per_plan.get(id(era.plan))
-            self._parcel_era(era, line, table, conv, stash, ahead,
-                             (mapping, strict) if mapping else None)
+        states = [_EraState(self, era, config=per_plan.get(id(era.plan)))
+                  for era in eras]
+        for ctx, state in iterator_context(states):
+            following = None if ctx.is_last else ctx.next
+            state.scan(line, table, following=following)
 
         dispatched = False              # did a command word of THIS node run?
         while line.words:
@@ -3584,10 +3587,11 @@ class Appeal:
             child = self._children[word]
             own, subsections = child._split_config(sections.get(word, {}))
             for era in self._command_eras(word):
-                self._parcel_era(
-                    era, line, table,
-                    config=(own, strict) if own and era.plan is not None
-                    else None)
+                # A bare command marker has no arguments to scan; its body
+                # and help phases follow with their own Plans.
+                if era.plan is not None:
+                    config = None if era.kind == 'help' else own
+                    _EraState(self, era, config=config).scan(line, table)
             dispatched = True
 
             # recurse into the command's subcommand node: it may dispatch a

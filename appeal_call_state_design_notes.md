@@ -700,3 +700,21 @@ not a scheduling filter. No new scheduler class or execution mode.
 Added a regression with interleaved immediate and ordinary precommands: each
 phase preserves order, structural errors prevent deferred execution, an early
 halt outranks the saved error, and a deferred halt stops the remaining work.
+
+### _run_node review: phase-owned parsing state
+
+Larry approved _EraState and specifically preferred state.scan(...) to __call__.
+The object owns one era's argument collector, early-created children, and config
+mapping. handlers() exposes options to an earlier phase; scan() applies config,
+scans, attaches usage to errors, relays shared handlers, and schedules a _Step.
+The former _parcel_era function is removed. _run_node creates all head states
+before scanning them, then passes the following state by name instead of slicing
+(era, converter, stash) tuples. Command markers with no Plan are explicitly
+skipped. Help phases receive no command config, preserving the existing policy.
+_Step no longer stores config: config application belongs to scanning, not
+execution. No new module, inheritance hierarchy, or alternate parser path.
+
+Added a regression where an earlier precommand accepts a later precommand's
+nested option: the value reaches the later call, conversion waits for execution,
+and a second process() has fresh state. Existing tests cover help/config/error
+handling, sharing directions, subcommands, and defaults.

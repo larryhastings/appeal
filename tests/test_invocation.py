@@ -24,6 +24,32 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_following_phase_owns_options_recognized_early(self):
+        seen = []
+        def point(x: int, y: int):
+            seen.append(('point', x, y))
+            return x, y
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def first(name):
+            seen.append(('first', name))
+        @app.precommand()
+        def second(*, spot: point = None):
+            seen.append(('second', spot))
+            return spot
+
+        argv = ['--spot', '1', '2', 'name']
+        app._run_node(appeal._Line(argv), top=True)
+        self.assertEqual(seen, [])
+        self.assertEqual(app.process(argv).result, (1, 2))
+        self.assertCountEqual(seen, [('first', 'name'), ('point', 1, 2),
+                                     ('second', (1, 2))])
+        self.assertLess(seen.index(('first', 'name')),
+                        seen.index(('second', (1, 2))))
+        seen.clear()
+        self.assertIsNone(app.process(['another']).result)
+        self.assertEqual(seen, [('first', 'another'), ('second', None)])
+
     def test_deferred_steps_preserve_order_and_error_barrier(self):
         seen = []
         halt_early = False
