@@ -718,3 +718,18 @@ Added a regression where an earlier precommand accepts a later precommand's
 nested option: the value reaches the later call, conversion waits for execution,
 and a second process() has fresh state. Existing tests cover help/config/error
 handling, sharing directions, subcommands, and defaults.
+
+### _run_node review: diagnostics belong to the line's parsing context
+
+Larry approved moving the two diagnostic branches onto _Line. unrecognized_word
+constructs the error for a word no node accepted; unexpected_remainder handles
+input left after a non-repeating command. Both return exceptions with the same
+message, suggestions, and usage context as before. _run_node retains the actual
+raise sites and decisions to return input to a parent. It no longer formats
+errors or chooses usage pages while traversing commands. Also repaired the
+interleaved tried/popped field comments so each field's purpose is readable.
+
+This makes the main loop's progression clearer: recognize a word, scan the
+selected command, descend, then decide whether repetition can continue. The
+default-handler construction at the end is still an inline block; this change
+does not claim the whole function's readability review is complete.

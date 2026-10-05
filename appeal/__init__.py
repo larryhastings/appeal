@@ -989,14 +989,45 @@ class _Line:
                                         # last era shared nothing (era-scoped
                                         # `--`, Larry 2026-09-08: the next era
                                         # starts fresh unless bled into)
-        self.tried = {}                 # the last era's option strings (its own
-        self.popped = []                # the sets that tried the current word
-                                        # and passed it up (Larry, 2026-09-24:
-                                        # the second pass suggests from every
-                                        # set the first pass consulted)
-                                        # and what bled into it): the scope a
-                                        # mistyped option in command position
-                                        # suggests from, wherever it surfaces
+        self.tried = {}                 # last phase's own and inherited options
+        self.popped = []                # nodes that passed an unrecognized word
+                                        # to their parent; all supply suggestions
+
+    def unrecognized_word(self, node, word):
+        "Diagnose a word that no node accepted as a command."
+        dash = word.startswith('-') and not self.dashdash
+        if not dash and not node._has_commands:
+            error = UsageError(f"unexpected argument {quoted(word, 'argument')}")
+        elif dash:
+            error = _unexpected(word, self.tried, self.dashdash,
+                                node.root._option_placements(self.path))
+        else:
+            # Include subcommand nodes that rejected the word before the
+            # traversal returned to this node: the best suggestion may be there.
+            error = _unknown_command(word, self.popped + [node])
+        error.usage = _global_trailer(node)
+        return error
+
+    def unexpected_remainder(self, node, token):
+        "Diagnose input left after a non-repeating command has finished."
+        deepest = node.root._node_at(self.path)
+        if token.startswith('-') and not self.dashdash:
+            error = _unexpected(token, self.tried, self.dashdash,
+                                node.root._option_placements(self.path))
+            error.usage = _global_trailer(node)
+        elif deepest._has_commands:
+            # The selected command accepts subcommands, but not this word.
+            error = UsageError(
+                f"unknown command {quoted(token, 'command')} of "
+                f"{quoted(deepest._prog(), 'command')}"
+                f"{did_you_mean(token, deepest._visible_table(), 'command')}")
+            error.usage = _overview_trailer(deepest)
+        else:
+            # A complete command cannot accept another operand, even if that
+            # operand happens to name one of its siblings.
+            error = UsageError(f"unexpected argument {quoted(token, 'argument')}")
+            error.usage = _line_trailer(node, deepest._head_usage_units())
+        return error
 
 
 _RESTRICTIONS = (None, 'hidden', 'deprecated')
@@ -3562,24 +3593,7 @@ class Appeal:
                     line.words.appendleft(word) # a parent may own it
                     line.popped.append(self)    # ...this set tried and passed
                     return dispatched
-                else:
-                    dash = word.startswith('-') and not line.dashdash
-                    if not dash and not table:
-                        # a program with no commands: one word too many
-                        err = UsageError(f"unexpected argument {quoted(word, 'argument')}")
-                    elif dash:
-                        err = _unexpected(word, line.tried, line.dashdash,
-                                          self.root._option_placements(line.path))
-                    else:
-                        # the second pass (Larry, 2026-09-24): the first
-                        # tried the word at every set it popped up
-                        # through; the closest match comes from any of them
-                        err = _unknown_command(word, line.popped + [self])
-                    # outside any command's era: global usage (the overview
-                    # page when there are commands, the usage line alone
-                    # when there aren't)
-                    err.usage = _global_trailer(self)
-                    raise err
+                raise line.unrecognized_word(self, word)
             line.popped.clear()                       # a word found: a fresh chain
             depth = len(self._words())                # root: 0
             line.path[depth:] = [word]                # this set's word, replacing
@@ -3608,29 +3622,7 @@ class Appeal:
                 if not top:
                     return dispatched
                 tok = line.words.popleft()
-                dash = tok.startswith('-') and not line.dashdash
-                deepest = self.root._node_at(line.path)
-                if dash:
-                    # an option nobody owned: the last era's strings suggest
-                    err = _unexpected(tok, line.tried, line.dashdash,
-                                      self.root._option_placements(line.path))
-                    err.usage = _global_trailer(self)
-                elif deepest._has_commands:
-                    # the deepest command dispatched has subcommands, and this
-                    # isn't one of them
-                    err = UsageError(
-                        f"unknown command {quoted(tok, 'command')} of "
-                        f"{quoted(deepest._prog(), 'command')}"
-                        f"{did_you_mean(tok, deepest._visible_table(), 'command')}")
-                    err.usage = _overview_trailer(deepest)
-                else:
-                    # the deepest command took all it can: one word too many
-                    # (that the word happens to be a command's is no help to
-                    # the user--Larry, 2026-09-08)
-                    err = UsageError(f"unexpected argument {quoted(tok, 'argument')}")
-                    err.usage = _line_trailer(self,
-                                              deepest._head_usage_units())
-                raise err
+                raise line.unexpected_remainder(self, tok)
 
         if not dispatched:
             # the line stopped at this node without naming a subcommand of
