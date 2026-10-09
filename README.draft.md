@@ -1230,11 +1230,13 @@ compiles only when first invoked.
 
 ## Streaming dispatch
 
-Commands run **as the scanner reaches them**, left to right--not parsed all
-up front and then run. A structural error (bad arity, unknown option) is
-caught up front, before anything runs; but a *conversion* error partway down
-the line doesn't un-run a command that already ran. A command that returns a
-nonzero integer halts the rest of the line (it's an exit code).
+Appeal scans the command line's structure first, then executes the prepared
+calls. Immediate actions such as help run before a saved structural error is
+reported; ordinary commands run only if that structural scan succeeded.
+Ordinary calls execute left to right, converting their inputs as they run.
+A *conversion* error in a later command therefore does not undo an earlier
+command's work. A nonzero integer result, excluding booleans, halts the remaining
+calls (it's an exit code).
 
 ## Command-line parsing rules (POSIX-like, with extensions)
 
@@ -1523,6 +1525,8 @@ settles the remaining decisions.
 * **`process()` returns a `Processor` now, not the value.** If you called
   `result = app.process(argv)` for the return value, it's now
   `result = app.process(argv).result`. `main()` still runs and exits.
+  `process()` requires an explicit argument sequence; use `process([])` for
+  no arguments. `main()` remains the entry point that defaults to `sys.argv[1:]`.
 * **`process()` and `main()` no longer accept `kwargs`.** In 0.6.4 this
   argument was accepted and stored internally, but ordinary command-line
   parsing did not read it: it neither supplied missing arguments nor overrode
@@ -1535,9 +1539,32 @@ settles the remaining decisions.
   stop execution. Returning `1` still does; `0` does not. If your precommand
   or command used a truthy non-integer result to stop execution, return an
   appropriate nonzero integer exit code instead.
-* **`Theme` is gone; use `stylesheet=`.** The old `Theme` class and its SGR
-  mini-language are deleted. Coloring is now a plain data dict of semantic
-  names to colors, passed as `Appeal(stylesheet=...)`. See *Color*.
+* **Usage errors go to stderr and exit with status 2.** In 0.6.4, `main()`
+  printed the error and help to stdout and called `sys.exit(-1)`. In 1.0,
+  it sends the diagnostic and usage to stderr by default (configurable with
+  `errors=`) and exits with status `2`. Update scripts and tests that capture
+  these messages or check the exit status. Explicit help requests are not
+  usage errors.
+* **Conversion failures no longer prevent every earlier command from running.**
+  In 0.6.4, Appeal converted all parsed commands before executing any of them.
+  In 1.0, conversion happens as the prepared calls execute. With `repeat=True`,
+  for example, `tool first second bad` can execute `first` before an integer
+  converter in `second` rejects `bad`. Structural errors are still detected
+  before ordinary command execution; immediate help/version actions can take
+  precedence over those errors. See *Streaming dispatch*.
+* **Repeated ordinary options now use the last occurrence.** In 0.6.4, giving
+  an ordinary option such as `--count` twice was an error. In 1.0,
+  `--count 1 --count 2` supplies `2`, but every occurrence is converted and
+  validated: an invalid earlier value is not silently discarded. Custom
+  `Option` and `MultiOption` lifetimes are described below.
+* **`-v` is no longer an automatic version shortcut.** In 0.6.4, a lone `-v`
+  printed the version when `version=` was configured. In 1.0 the default version
+  option is `--version`, leaving `-v` available for your options. To explicitly
+  retain it, use a `default_mappings` callback that calls
+  `appeal.default_global_mappings(app)` and then
+  `app.map_version_options('-v', '--version')`. Avoid assigning `-v` to another
+  option. The callback order matters: a later request for version mappings
+  replaces the earlier spellings.
 * **Custom converters render through `__call__`, not `render()`.** If you
   wrote your own `Option`/`MultiOption` subclass, rename its `render()`
   method to `__call__()`.
@@ -1549,8 +1576,9 @@ settles the remaining decisions.
 * **`Option` now accepts repeated occurrences.** In 0.6.4, `Option` rejected
   repetition. In 1.0, each occurrence constructs a fresh object and runs
   `option(...)`. All occurrences are validated, but only the last object is
-  finalized with `__call__()`. `MultiOption` remains a distinct, permanent class: it shares one object
-  across occurrences and renders once after all its `option(...)` calls.
+  finalized with `__call__()`. `MultiOption` remains a distinct, permanent class:
+  it shares one object across occurrences and renders once after all its
+  `option(...)` calls.
 * **Custom `Option` construction no longer receives `(parameter, appeal)`.**
   Rename `init(default)` to `__init__(default)` in both `Option` and
   `MultiOption` subclasses. Appeal no longer calls an `init` hook. If you
@@ -1566,8 +1594,14 @@ settles the remaining decisions.
   flattening must be explicitly declared. The rewrite's automatic acceptance
   of either layout has been removed. Use the decorated app's readers so its
   declarations apply.
-* **`dict[K, V]` options take one `KEY=VALUE` token per occurrence.** If you
-  relied on the older splitting behavior, check your `dict`-typed options.
+* **`mapping[K, V]` takes `KEY=VALUE`, not separate key and value operands.**
+  In 0.6.4, a mapping option was written `--define name 3`; in 1.0, write
+  `--define name=3`. The `dict[K, V]` annotation spelling in 1.0 uses the same
+  one-token syntax.
+* **`counter(step=..., max=...)` is now `counter(delta=..., clamp=...)`.**
+  For example, replace `counter(step=2, max=5)` with `counter(delta=2, clamp=5)`.
+  With no arguments it still increments by one. See the counter documentation
+  for the current clamping rules, including descending counters.
 * **Configuration errors surface at startup now.** Eager compilation is on
   by default (`lazy=False`), so a bad annotation or a stomped option that
   used to lurk until its command ran now raises at the first

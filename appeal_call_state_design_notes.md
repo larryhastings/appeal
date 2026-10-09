@@ -1,8 +1,29 @@
 # Call-state design working notes
 
 Started September 24, 2026, at 4036e9e. Historical design discussion followed
-by implementation checkpoints; see the last checkpoint for current status.
+by implementation checkpoints; the current-status summary below supersedes
+older TODO labels and design decisions in the chronological notes.
 This is not the general delta-review report.
+
+## Current review status — October 9, 2026
+
+- Delta review E01–E09: addressed. E02 and E07 were explicitly reverified and
+  closed with permanent regression tests; E08 was implemented in sibling big.
+- Recursive Option.option signatures: implemented through shared Plans and
+  Invocations. Option owns a fresh receiver per occurrence and finalizes only
+  the last; MultiOption owns one shared receiver and finalizes once. Both use
+  __init__(default), option(...), and __call__(). MultiOption is permanent,
+  NOT a deprecated alias. Earlier alias decisions below are superseded.
+- Readability work implemented: Invocation interface, consumed/deferred work
+  queues, _EraState.scan, parsing diagnostics on _ParseState, _queue_default,
+  and staged/_StagedCall names. _run_node uses ran_a_command and no return value.
+- Still open: whole-function reread of _run_node and the broader config/argv
+  guided review. Renaming _run_node to _scan_node was proposed but not applied.
+- Migration audit: execution/CLI documentation batch completed below; the full
+  0.6.4 public API inventory remains open, especially constructor/decorator
+  controls, readers, presentation APIs, and remaining converter details.
+- No new production behavior was approved or changed by the documentation
+  batch. Future possible lost features or unsettled semantics need discussion.
 
 ## Agreed semantics
 
@@ -816,3 +837,42 @@ closes this individual migration question, not the full migration inventory.
 only nonzero integers, explicitly excluding bool. Larry approved documenting
 this difference without changing behavior. Added examples distinguishing True,
 nonempty strings/dicts, 1, and 0 to the draft migration section.
+
+## Migration audit: usage-error reporting
+
+0.6.4 Processor.main printed usage-error diagnostics and help to stdout, then
+called sys.exit(-1). Current main reports diagnostics and usage to stderr by
+default (overridable via errors=), exiting with status 2. Larry approved a draft
+migration note covering both changes, without changing behavior. Explicit help
+requests are distinguished from usage errors.
+
+## Batched migration documentation audit
+
+Larry authorized batching verified documentation changes into one commit rather
+than requesting approval for each factual bullet. This bounded execution/CLI
+pass includes the pending usage-error note, explicit process(argv), conversion
+timing across repeated commands, repeated ordinary options, the version shortcut,
+counter keyword renames, and mapping's two-operands-to-KEY=VALUE syntax change.
+
+Executed matching probes in the local 0.6.4 and current checkouts: repeated
+--count is rejected versus last-wins; a later int conversion failure prevents
+all old execution but not an earlier current command; lone -v prints the old
+version but is unknown by default now; old/new mapping and counter spellings
+produce matching values. The explicit-argv and version-mapping APIs were also
+checked in source. No public documentation was inferred from an untested
+assumption that process(None) previously worked.
+
+Corrected two misleading draft claims: the streaming section said scanning and
+command execution interleaved, and the migration section presented Theme as a
+0.6.4 API, although that checkout defines no Theme. Removed the latter bullet
+rather than treating an intermediate rewrite API as a shipped compatibility
+break. Verified the version remapping recipe through a default_mappings callback:
+request the standard mappings first, then the explicit version spellings. A bare
+map_version_options call before the default callback runs is overwritten by its
+later version request; the published recipe accounts for this existing behavior.
+Replaced the vague dict splitting migration note with the actual old
+mapping[K,V] signature and equivalent command lines. The inventory remains
+explicitly non-exhaustive; this batch does not close the broader API audit.
+
+Verification: full test suite passes, including the draft README examples.
+No production or test files changed in this documentation batch.
