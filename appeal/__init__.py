@@ -1082,15 +1082,14 @@ class _EraState:
     def _staged_call(self, parser):
         era = self.era
         converter = self.converter
-        cls = type(converter)
         if era.kind == 'head':
-            return _StagedCall('era', self.node, cls, converter, parser,
-                               plan=era.plan, immediate=era.immediate)
+            return _StagedCall('era', self.node, converter, parser,
+                               immediate=era.immediate)
         if era.kind == 'help':
-            return _StagedCall('help', self.node, cls, converter, parser,
+            return _StagedCall('help', self.node, converter, parser,
                                immediate=True, word=era.word)
-        return _StagedCall('command', self.node, cls, converter, parser,
-                           plan=era.plan, word=era.word, callable=era.callable)
+        return _StagedCall('command', self.node, converter, parser,
+                           word=era.word, callable=era.callable)
 
     def _apply_config(self):
         if not self.config:
@@ -1146,16 +1145,14 @@ class _StagedCall:
     records in token order and calls the converter; the holder's log
     and the class-as-app env are threaded through.
     """
-    __slots__ = ('kind', 'node', 'cls', 'conv', 'proc', 'plan',
+    __slots__ = ('kind', 'node', 'conv', 'proc',
                  'immediate', 'word', 'callable', 'done')
-    def __init__(self, kind, node, cls, conv, proc, plan=None,
+    def __init__(self, kind, node, conv, proc,
                  immediate=False, word=None, callable=None):
         self.kind = kind
         self.node = node
-        self.cls = cls
         self.conv = conv
         self.proc = proc
-        self.plan = plan
         self.immediate = immediate
         self.word = word
         self.callable = callable
@@ -1172,14 +1169,14 @@ class _StagedCall:
             node = self.node
             e.usage = _line_trailer(
                 node, node._children[self.word]._head_usage_units())
-        e._resolve(self.cls.plan)
+        e._resolve(self.conv.invocation.plan)
 
     def execute(self, holder, env):
         assert not self.done
         self.done = True
         node = self.node
-        cls, conv = self.cls, self.conv
-        plan = cls.plan
+        conv = self.conv
+        plan = conv.invocation.plan
         if plan.binds is not None:              # a method/BIC command: self is
             conv.invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
                                                 # an earlier call
@@ -1191,7 +1188,7 @@ class _StagedCall:
             except AppealError as e:
                 if isinstance(e, AppealDataError) and e.usage is None:
                     e.usage = _global_trailer(node)     # outside any command's
-                e._resolve(self.plan)                   # era: global usage
+                e._resolve(plan)                        # era: global usage
                 raise
             if plan.constructs is not None:     # a global class-as-app: its
                 env[plan.constructs] = result   # methods bind to this
@@ -3641,7 +3638,7 @@ class Appeal:
         # None of these words is a command boundary for the handler's parser.
         parser = backend.Engine(deque(self._words()), converter, ())
         parser.parse()
-        state.staged.append(_StagedCall('default', self, cls, converter, parser))
+        state.staged.append(_StagedCall('default', self, converter, parser))
 
     def main(self, args=None):
         """

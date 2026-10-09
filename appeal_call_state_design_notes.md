@@ -876,3 +876,12 @@ explicitly non-exhaustive; this batch does not close the broader API audit.
 
 Verification: full test suite passes, including the draft README examples.
 No production or test files changed in this documentation batch.
+
+## Staged-call review: remove redundant class and Plan fields
+
+Larry approved changing the private _StagedCall interface. Removed cls and plan
+arguments and stored attributes: the call's Invocation already owns its Plan,
+and the parser frame already determines its class. Call construction, execution,
+and command/precommand error resolution now use that single Plan source. Default
+handler error presentation still deliberately uses the command node's Plan, as
+before. No compatibility wrapper or new abstraction.
