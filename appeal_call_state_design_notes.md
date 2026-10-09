@@ -758,3 +758,21 @@ and _StagedCall for the queued objects. Applied throughout production code and
 the direct scan test; per-phase locals are era_state/era_states so they cannot
 shadow the whole parse state. _queue_default still accepts the whole state,
 as approved. The earlier _Line/_Step names in these notes are historical.
+
+## Delta review E02 closed: nested config routing verified
+
+Both original E02 reproductions now pass: nested config reaches the earlier
+precommand in strict mode, and is not silently discarded in lenient mode.
+_head_config routes by each Plan's immediate option config keys and positional
+parameter names, rather than flattening nested leaf option names. Thus the
+section named g belongs to the precommand declaring g, not to the last one.
+No production change was needed; the preceding rewrite already fixed E02.
+
+Added permanent regression coverage with two precommands under both strictness
+settings. It checks routing of nested and ordinary config to their respective
+owners, argv overriding the nested value, and a subsequent invocation returning
+to the configured value without leaked state. The older permanent test used
+only one precommand and did not exercise the original routing failure.
+
+E02 is no longer outstanding. This does not close E07's separate work-count
+verification or any other remaining delta-review item.

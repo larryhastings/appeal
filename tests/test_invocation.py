@@ -1185,6 +1185,31 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(connection.calls, [((), {'retries': 5})])
         self.assertEqual(before.calls, [((('localhost', 5),), {})])
 
+    def test_e02_nested_config_reaches_earlier_precommand(self):
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                seen = []
+                def options(*, count: int = 0):
+                    return count
+                app = appeal.Appeal(
+                    name='tool', default_mappings=None, strict=strict,
+                    config={'g': {'count': 3}, 'other': 8})
+                @app.precommand()
+                def first(g: options):
+                    seen.append(('first', g))
+                @app.precommand()
+                def second(*, other: int = 0):
+                    seen.append(('second', other))
+
+                app.process([])
+                self.assertEqual(seen, [('first', 3), ('second', 8)])
+                seen.clear()
+                app.process(['--count', '5'])
+                self.assertEqual(seen, [('first', 5), ('second', 8)])
+                seen.clear()
+                app.process([])
+                self.assertEqual(seen, [('first', 3), ('second', 8)])
+
 
 class InvocationInterfaceTests(unittest.TestCase):
     def test_mapping_helpers_preserve_assignment_checks(self):
