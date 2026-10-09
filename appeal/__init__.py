@@ -1081,14 +1081,11 @@ class _EraState:
 
     def _staged_call(self, parser):
         era = self.era
-        converter = self.converter
         if era.kind == 'head':
-            return _StagedCall('era', self.node, converter, parser,
-                               immediate=era.immediate)
+            return _StagedCall('era', self.node, parser)
         if era.kind == 'help':
-            return _StagedCall('help', self.node, converter, parser,
-                               immediate=True, word=era.word)
-        return _StagedCall('command', self.node, converter, parser,
+            return _StagedCall('help', self.node, parser, word=era.word)
+        return _StagedCall('command', self.node, parser,
                            word=era.word, callable=era.callable)
 
     def _apply_config(self):
@@ -1145,15 +1142,16 @@ class _StagedCall:
     records in token order and calls the converter; the holder's log
     and the class-as-app env are threaded through.
     """
-    __slots__ = ('kind', 'node', 'conv', 'proc',
+    __slots__ = ('kind', 'node', 'parser',
                  'immediate', 'word', 'callable', 'done')
-    def __init__(self, kind, node, conv, proc,
-                 immediate=False, word=None, callable=None):
+    def __init__(self, kind, node, parser, *, word=None, callable=None):
         self.kind = kind
         self.node = node
-        self.conv = conv
-        self.proc = proc
-        self.immediate = immediate
+        self.parser = parser
+        # Capture the phase's execution policy when staging the call. A default
+        # or ordinary command does not inherit precommand immediacy.
+        self.immediate = (kind == 'help' or
+                          (kind == 'era' and parser.root.invocation.plan.immediate))
         self.word = word
         self.callable = callable
         self.done = False
@@ -1169,22 +1167,21 @@ class _StagedCall:
             node = self.node
             e.usage = _line_trailer(
                 node, node._children[self.word]._head_usage_units())
-        e._resolve(self.conv.invocation.plan)
+        e._resolve(self.parser.root.invocation.plan)
 
     def execute(self, holder, env):
         assert not self.done
         self.done = True
         node = self.node
-        conv = self.conv
-        plan = conv.invocation.plan
+        invocation = self.parser.root.invocation
+        plan = invocation.plan
         if plan.binds is not None:              # a method/BIC command: self is
-            conv.invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
+            invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
                                                 # an earlier call
-        _warn_deprecated_options(self.proc.invoked)
+        _warn_deprecated_options(self.parser.invoked)
         if self.kind == 'era':
             try:
-                self.proc.resolve()             # the merged era's records
-                result = conv()
+                result = self.parser.execute()
             except AppealError as e:
                 if isinstance(e, AppealDataError) and e.usage is None:
                     e.usage = _global_trailer(node)     # outside any command's
@@ -1202,7 +1199,7 @@ class _StagedCall:
             # command summary at the root, the command's page (its
             # subcommands listed) below (Larry's rule, 2026-09-09)
             try:
-                result = self.proc.execute()
+                result = self.parser.execute()
             except AppealError as e:
                 if isinstance(e, AppealDataError) and e.usage is None:
                     e.usage = _overview_trailer(node)
@@ -1213,12 +1210,12 @@ class _StagedCall:
         if self.kind == 'help':
             # a command's help era (immediate): -h present prints the
             # command's page and exits; absent, nothing--and nothing logged
-            return self.proc.execute()
+            return self.parser.execute()
         if node._children[self.word]._node_restriction == 'deprecated':
             print(f"warning: command {self.word!r} is deprecated",
                   file=_sys.stderr)
         try:
-            result = self.proc.execute()
+            result = self.parser.execute()
         except AppealError as e:
             self.attach_usage(e)
             raise
@@ -3632,13 +3629,12 @@ class Appeal:
         if not self._has_commands or self._default is run_nothing:
             return
         assert not state.words
-        cls = converter_for(self._default_plan())
-        converter = cls()
+        converter = converter_for(self._default_plan())()
         # Default handlers receive the command-path words, not leftover input.
         # None of these words is a command boundary for the handler's parser.
         parser = backend.Engine(deque(self._words()), converter, ())
         parser.parse()
-        state.staged.append(_StagedCall('default', self, converter, parser))
+        state.staged.append(_StagedCall('default', self, parser))
 
     def main(self, args=None):
         """

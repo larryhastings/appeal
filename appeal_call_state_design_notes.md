@@ -885,3 +885,20 @@ and the parser frame already determines its class. Call construction, execution,
 and command/precommand error resolution now use that single Plan source. Default
 handler error presentation still deliberately uses the command node's Plan, as
 before. No compatibility wrapper or new abstraction.
+
+## Staged-call review: complete constructor audit
+
+Larry requested auditing redundant inputs together, rather than one field per
+discussion. _StagedCall now accepts kind, node, parser, and keyword-only word
+and callable. Removed the separate converter argument/reference (parser.root
+already owns it), renamed proc to parser, and removed the immediate argument.
+Immediacy is captured at construction from phase kind and the precommand Plan;
+ordinary/default calls remain non-immediate, even if the Plan is marked otherwise.
+Precommands now use the same parser.execute() operation as other staged calls,
+instead of spelling out its resolve/root-call implementation separately.
+
+Retained kind and node for phase-specific execution/diagnostics, word for the
+selected command spelling, callable for exact registered logging identity (E04),
+done for the execute-once assertion, and the captured immediate policy consumed
+by Processor. None is replaced by re-resolving a callable or command identity.
+Added a phase-policy regression covering all four kinds and snapshot behavior.

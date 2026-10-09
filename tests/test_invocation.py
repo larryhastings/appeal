@@ -24,6 +24,26 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_staged_call_captures_phase_policy_from_its_parser(self):
+        from _collections import deque
+        from appeal import backend
+        def command():
+            pass
+        plan = frontend.build_plan(command)
+        for immediate in (False, True):
+            plan.immediate = immediate
+            parser = backend.Engine(deque(), backend.converter_for(plan)())
+            for kind, expected in (('era', immediate), ('help', True),
+                                   ('command', False), ('default', False)):
+                with self.subTest(immediate=immediate, kind=kind):
+                    call = appeal._StagedCall(kind, None, parser)
+                    self.assertIs(call.parser, parser)
+                    self.assertEqual(call.immediate, expected)
+                    # This call's phase policy is fixed when it is staged.
+                    plan.immediate = not immediate
+                    self.assertEqual(call.immediate, expected)
+                    plan.immediate = immediate
+
     def test_e07_config_destinations_are_resolved_once(self):
         from unittest.mock import patch
         app = appeal.Appeal(name='tool', default_mappings=None,
