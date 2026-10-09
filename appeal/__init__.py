@@ -968,12 +968,12 @@ def _refuse_orphan_method(callable):
             f"class?")
 
 
-class _Line:
-    "One command line's parse in progress: the steps, and the state eras relay."
-    __slots__ = ('words', 'steps', 'dashdash', 'bled', 'tried', 'path', 'popped')
+class _ParseState:
+    "Parsing context: remaining words, staged calls, and state shared by phases."
+    __slots__ = ('words', 'staged', 'dashdash', 'bled', 'tried', 'path', 'popped')
     def __init__(self, argv):
         self.words = deque(argv)        # one shared store of unclaimed tokens
-        self.steps = deque()
+        self.staged = deque()
         self.path = []                  # the command words dispatched, root
                                         # down: what a misplaced option's
                                         # placement is judged against
@@ -1066,7 +1066,7 @@ class _EraState:
     Era describes the phase; this object owns its argument collector and the
     children summoned by options before their positional arguments are scanned.
     Neighboring phases can therefore borrow its handlers before scan() runs.
-    Scanning schedules a _Step; it never executes user converters.
+    Scanning queues a _StagedCall; it never executes user converters.
     """
     def __init__(self, node, era, config=None):
         self.node = node
@@ -1079,18 +1079,18 @@ class _EraState:
         "Options available before this phase starts scanning."
         return backend.handlers_of(self.converter, self.conjured)
 
-    def _step(self, parser):
+    def _staged_call(self, parser):
         era = self.era
         converter = self.converter
         cls = type(converter)
         if era.kind == 'head':
-            return _Step('era', self.node, cls, converter, parser,
-                         plan=era.plan, immediate=era.immediate)
+            return _StagedCall('era', self.node, cls, converter, parser,
+                               plan=era.plan, immediate=era.immediate)
         if era.kind == 'help':
-            return _Step('help', self.node, cls, converter, parser,
-                         immediate=True, word=era.word)
-        return _Step('command', self.node, cls, converter, parser,
-                     plan=era.plan, word=era.word, callable=era.callable)
+            return _StagedCall('help', self.node, cls, converter, parser,
+                               immediate=True, word=era.word)
+        return _StagedCall('command', self.node, cls, converter, parser,
+                           plan=era.plan, word=era.word, callable=era.callable)
 
     def _apply_config(self):
         if not self.config:
@@ -1104,7 +1104,7 @@ class _EraState:
             owner._plan_of, self.node.root.strict)
         section.apply(self.converter.invocation)
 
-    def _attach_usage(self, error, step):
+    def _attach_usage(self, error, call):
         if self.era.kind == 'head':
             # Precommand failures belong to the program's usage, not a
             # command whose parsing hasn't started yet.
@@ -1112,13 +1112,13 @@ class _EraState:
             error.usage = _global_trailer(self.node)
             error._resolve(self.node.plan)
         else:
-            step.attach_usage(error)
+            call.attach_usage(error)
 
-    def scan(self, line, commands, *, following=None):
-        handlers, dashdash = line.bled or ({}, False)
-        parser = backend.Engine(line.words, self.converter, commands,
+    def scan(self, state, commands, *, following=None):
+        handlers, dashdash = state.bled or ({}, False)
+        parser = backend.Engine(state.words, self.converter, commands,
                                 dashdash=dashdash, conjured=self.conjured)
-        step = self._step(parser)
+        call = self._staged_call(parser)
         try:
             self._apply_config()
             parser.enter(self.converter)
@@ -1129,16 +1129,16 @@ class _EraState:
             parser.check_required()
             self.converter.invocation.prepare()
         except AppealDataError as error:
-            self._attach_usage(error, step)
+            self._attach_usage(error, call)
             raise
-        line.dashdash = parser.force_positional
-        line.bled = ((parser.handlers, parser.force_positional)
-                     if self.era.forwards else None)
-        line.tried = parser.handlers
-        line.steps.append(step)
+        state.dashdash = parser.force_positional
+        state.bled = ((parser.handlers, parser.force_positional)
+                      if self.era.forwards else None)
+        state.tried = parser.handlers
+        state.staged.append(call)
 
 
-class _Step:
+class _StagedCall:
     """
     One unit of execution the parcel/scan pass listed: an era (a
     precommand's converter), a command, or a set's default command.
@@ -1182,7 +1182,7 @@ class _Step:
         plan = cls.plan
         if plan.binds is not None:              # a method/BIC command: self is
             conv.invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
-                                                # an earlier step
+                                                # an earlier call
         _warn_deprecated_options(self.proc.invoked)
         if self.kind == 'era':
             try:
@@ -1259,19 +1259,19 @@ class Processor:
                                             # surface at startup, not on invoke
         # Larry's three passes (2026-09-07).  PARCEL+SCAN: _run_node walks
         # the whole line, parceling each era onto its converters and
-        # checking structure--running NO user code--and lists the steps to
+        # checking structure--running NO user code--and queues calls to
         # execute.  A structural problem anywhere ends the parcel: it's
         # NOTED, not raised yet.  Then the IMMEDIATE eras that scanned
         # clean (the metadata precommand: -h/--version) execute--they
-        # outrank a problem later on the line.  Then the problem, if any,
+        # outrank a problem later on the command line. Then the problem, if any,
         # is raised; else EXECUTE the rest left to right, converting each
-        # step's records in token order as it runs (a later conversion
+        # call's records in token order as it runs (a later conversion
         # error doesn't un-run an earlier command; [[streaming-dispatch]]).
-        line = _Line(args)
-        steps = line.steps
+        state = _ParseState(args)
+        staged = state.staged
         problem = None
         try:
-            self.app._run_node(line, top=True)
+            self.app._run_node(state, top=True)
         except AppealDataError as e:
             problem = e
         env = {}                            # class-as-app instance store
@@ -1279,19 +1279,19 @@ class Processor:
         deferred = deque()
         # Immediate actions (including help) precede structural errors.
         # Consume the scan's queue, saving only work that must wait.
-        while steps:
-            step = steps.popleft()
-            if not step.immediate:
-                deferred.append(step)
+        while staged:
+            call = staged.popleft()
+            if not call.immediate:
+                deferred.append(call)
                 continue
-            self.result = step.execute(self, env)
+            self.result = call.execute(self, env)
             if _halts(self.result):         # an immediate era halted: done
                 return self.result
         if problem is not None:
             raise problem
         while deferred:
-            step = deferred.popleft()
-            self.result = step.execute(self, env)
+            call = deferred.popleft()
+            self.result = call.execute(self, env)
             if _halts(self.result):
                 break
         return self.result
@@ -3548,14 +3548,13 @@ class Appeal:
             per_plan.setdefault(id(plan), {})[key] = value
         return per_plan
 
-    def _run_node(self, line, top, sections=None):
+    def _run_node(self, state, top, sections=None):
         """
         Parcel and scan one set node's eras--its head eras, then the
-        eras each command word opens--appending the steps to execute;
+        eras each command word opens--queuing staged calls to execute;
         recurse for subcommands.  Runs no user code: converters are
         instantiated (Appeal's classes) and tokens are parceled onto
-        them as records.  Returns whether a command word of THIS node
-        was parceled; a word the node can't own is pushed back for its
+        them as records. A word the node can't own is pushed back for its
         parent.  A structural error raises (the caller notes it: pass 2
         raises it after the immediate eras run).  sections: this node's
         command words' config sections (the root splits its own).
@@ -3569,33 +3568,33 @@ class Appeal:
         if top:
             own, sections = self._split_config(self.root.config or {})
             per_plan = self._head_config(own)
-        states = [_EraState(self, era, config=per_plan.get(id(era.plan)))
-                  for era in eras]
-        for ctx, state in iterator_context(states):
+        era_states = [_EraState(self, era, config=per_plan.get(id(era.plan)))
+                      for era in eras]
+        for ctx, era_state in iterator_context(era_states):
             following = None if ctx.is_last else ctx.next
-            state.scan(line, table, following=following)
+            era_state.scan(state, table, following=following)
 
-        dispatched = False              # did a command word of THIS node run?
-        while line.words:
-            word = line.words.popleft()
-            if word == '--' and not line.dashdash:
+        ran_a_command = False
+        while state.words:
+            word = state.words.popleft()
+            if word == '--' and not state.dashdash:
                 # the first `--` is the marker; every `--` after it is an
                 # ordinary token (Larry, 2026-09-18).  Here, where a
                 # command word goes, that makes a later `--` a word nobody
                 # has: it falls through to the unknown-command diagnosis.
                 # The marker forces nothing beyond this position--click's
                 # rule: the word's own eras start fresh (Larry, 2026-09-08)
-                line.dashdash = True
+                state.dashdash = True
                 continue
             if word not in table:
                 if not top:
-                    line.words.appendleft(word) # a parent may own it
-                    line.popped.append(self)    # ...this set tried and passed
-                    return dispatched
-                raise line.unrecognized_word(self, word)
-            line.popped.clear()                       # a word found: a fresh chain
+                    state.words.appendleft(word) # a parent may own it
+                    state.popped.append(self)    # ...this set tried and passed
+                    return
+                raise state.unrecognized_word(self, word)
+            state.popped.clear()                       # a word found: a fresh chain
             depth = len(self._words())                # root: 0
-            line.path[depth:] = [word]                # this set's word, replacing
+            state.path[depth:] = [word]                # this set's word, replacing
                                                       # a cycling set's previous
             child = self._children[word]
             own, subsections = child._split_config(sections.get(word, {}))
@@ -3604,8 +3603,8 @@ class Appeal:
                 # and help phases follow with their own Plans.
                 if era.plan is not None:
                     config = None if era.kind == 'help' else own
-                    _EraState(self, era, config=config).scan(line, table)
-            dispatched = True
+                    _EraState(self, era, config=config).scan(state, table)
+            ran_a_command = True
 
             # recurse into the command's subcommand node: it may dispatch a
             # subcommand OR (the line stops at the parent) run that node's
@@ -3613,21 +3612,20 @@ class Appeal:
             # is waiting.  Every command has a child node (lazy registration);
             # only enter one that actually has subcommands or a default.
             if child._has_commands or child._node_default is not None:
-                child._run_node(line, top=False, sections=subsections)
-            if not self._node_repeat and line.words:
+                child._run_node(state, top=False, sections=subsections)
+            if not self._node_repeat and state.words:
                 # this set doesn't cycle: the leftover word goes up to an
                 # ancestor whose set does (the parent's loop re-dispatches it);
                 # at the top with nothing to claim it, it's unexpected
                 if not top:
-                    return dispatched
-                tok = line.words.popleft()
-                raise line.unexpected_remainder(self, tok)
+                    return
+                tok = state.words.popleft()
+                raise state.unexpected_remainder(self, tok)
 
-        if not dispatched:
-            self._queue_default(line)
-        return dispatched
+        if not ran_a_command:
+            self._queue_default(state)
 
-    def _queue_default(self, line):
+    def _queue_default(self, state):
         """Queue this node's default when input ends without a subcommand.
 
         Defaults apply only to nodes with commands. The no-op default queues
@@ -3636,14 +3634,14 @@ class Appeal:
         """
         if not self._has_commands or self._default is run_nothing:
             return
-        assert not line.words
+        assert not state.words
         cls = converter_for(self._default_plan())
         converter = cls()
         # Default handlers receive the command-path words, not leftover input.
         # None of these words is a command boundary for the handler's parser.
         parser = backend.Engine(deque(self._words()), converter, ())
         parser.parse()
-        line.steps.append(_Step('default', self, cls, converter, parser))
+        state.staged.append(_StagedCall('default', self, cls, converter, parser))
 
     def main(self, args=None):
         """

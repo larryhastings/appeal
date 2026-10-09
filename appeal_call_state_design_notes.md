@@ -742,3 +742,19 @@ if no command was selected, queue the default. The new method owns eligibility,
 the default Plan's parser construction, and appending the execution step.
 Command-path words still supply the handler's operands. The no-op default still
 queues nothing and leaves the preceding result intact. No behavior change.
+
+### Traversal flag and return value
+
+Larry chose ran_a_command rather than dispatched or selected_command. All
+callers ignore _run_node's return value, so early exits now use bare return
+and the final boolean return is removed. The flag only guards queuing the
+default. _queue_default's line parameter is still under discussion: it asserts
+that words is empty and appends to steps, but consumes no remaining argv.
+
+### Parsing-context names
+
+Larry chose _ParseState with local name state, staged for its execution queue,
+and _StagedCall for the queued objects. Applied throughout production code and
+the direct scan test; per-phase locals are era_state/era_states so they cannot
+shadow the whole parse state. _queue_default still accepts the whole state,
+as approved. The earlier _Line/_Step names in these notes are historical.
