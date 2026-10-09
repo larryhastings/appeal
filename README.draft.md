@@ -1529,6 +1529,12 @@ settles the remaining decisions.
   defaults. Remove that argument from existing calls. For actual config
   overlay in 1.0, use `Appeal(config=...)`; to call a converter from a mapping,
   use `read_mapping()`, which was already functional in 0.6.4.
+* **Only nonzero integer results stop subsequent calls; booleans do not.**
+  In 0.6.4, any truthy return value stopped execution of the remaining calls.
+  In 1.0, returning `True`, a nonempty string, or a nonempty dict does not
+  stop execution. Returning `1` still does; `0` does not. If your precommand
+  or command used a truthy non-integer result to stop execution, return an
+  appropriate nonzero integer exit code instead.
 * **`Theme` is gone; use `stylesheet=`.** The old `Theme` class and its SGR
   mini-language are deleted. Coloring is now a plain data dict of semantic
   names to colors, passed as `Appeal(stylesheet=...)`. See *Color*.

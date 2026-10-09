@@ -809,3 +809,10 @@ Larry approved documenting removal without restoring this nonfunctional input.
 Updated the draft migration section and narrowed the statement about main():
 it still runs and exits, but its accepted arguments are not unchanged. This
 closes this individual migration question, not the full migration inventory.
+
+## Migration audit: return values that halt execution
+
+0.6.4's Appeal.execute stopped on any truthy result. Current _halts accepts
+only nonzero integers, explicitly excluding bool. Larry approved documenting
+this difference without changing behavior. Added examples distinguishing True,
+nonempty strings/dicts, 1, and 0 to the draft migration section.
