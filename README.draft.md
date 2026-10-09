@@ -1522,8 +1522,13 @@ settles the remaining decisions.
 
 * **`process()` returns a `Processor` now, not the value.** If you called
   `result = app.process(argv)` for the return value, it's now
-  `result = app.process(argv).result`. (`main()` is unaffected--it still
-  runs and exits.)
+  `result = app.process(argv).result`. `main()` still runs and exits.
+* **`process()` and `main()` no longer accept `kwargs`.** In 0.6.4 this
+  argument was accepted and stored internally, but ordinary command-line
+  parsing did not read it: it neither supplied missing arguments nor overrode
+  defaults. Remove that argument from existing calls. For actual config
+  overlay in 1.0, use `Appeal(config=...)`; to call a converter from a mapping,
+  use `read_mapping()`, which was already functional in 0.6.4.
 * **`Theme` is gone; use `stylesheet=`.** The old `Theme` class and its SGR
   mini-language are deleted. Coloring is now a plain data dict of semantic
   names to colors, passed as `Appeal(stylesheet=...)`. See *Color*.

@@ -793,3 +793,19 @@ objects in the Invocation. ConfigValue.resolve uses its retained target rather
 than re-running config destination lookup. The prior call-state rewrite already
 fixed E07; no production changes needed. Full suite (80 Invocation tests) and
 all 18 call-state specification tests pass. E07 is no longer outstanding.
+
+## Migration audit: old process/main kwargs input
+
+Inspected and exercised the separate 0.6.4 checkout. process(args, kwargs) and
+main(args, kwargs) forwarded the mapping to Processor, but the CLI compiler
+emitted no mapping lookups. Only CharmMappingCompiler emitted those instructions.
+Probes confirmed that kwargs neither replaced an option default nor supplied a
+missing required operand; unknown keys were ignored. read_mapping worked.
+The old README omitted kwargs from both documented signatures, and no tests
+exercised it. Its original purpose is unknown; unfinished plumbing is an
+inference, not a historical fact.
+
+Larry approved documenting removal without restoring this nonfunctional input.
+Updated the draft migration section and narrowed the statement about main():
+it still runs and exits, but its accepted arguments are not unchanged. This
+closes this individual migration question, not the full migration inventory.
