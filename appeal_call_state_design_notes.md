@@ -776,3 +776,20 @@ only one precommand and did not exercise the original routing failure.
 
 E02 is no longer outstanding. This does not close E07's separate work-count
 verification or any other remaining delta-review item.
+
+## Delta review E07 closed: config destinations are retained
+
+The original work-count probe patched _config_vet, which no longer exists.
+Ported its one-option assertion into the permanent suite using the current
+_ConfigSection.from_mapping entry point: one resolution per configured call,
+not a second resolution during execution. Added a nested-section probe counting
+the source mapping's items() visits as well: one visit, including when argv
+overrides its value. A custom converter verifies one conversion of a surviving
+config value and zero conversions of invalid config replaced by argv.
+
+Source inspection confirms the ownership: from_mapping retains resolved Slot
+and OptionRule objects; apply installs ConfigValue records referencing those
+objects in the Invocation. ConfigValue.resolve uses its retained target rather
+than re-running config destination lookup. The prior call-state rewrite already
+fixed E07; no production changes needed. Full suite (80 Invocation tests) and
+all 18 call-state specification tests pass. E07 is no longer outstanding.

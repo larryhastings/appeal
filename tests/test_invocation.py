@@ -24,6 +24,53 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_e07_config_destinations_are_resolved_once(self):
+        from unittest.mock import patch
+        app = appeal.Appeal(name='tool', default_mappings=None,
+                            config={'count': 3})
+        @app.precommand()
+        def command(*, count: int = 0):
+            return count
+        resolve = appeal._ConfigSection.from_mapping
+        with patch.object(appeal._ConfigSection, 'from_mapping', wraps=resolve) as spy:
+            self.assertEqual(app.process([]).result, 3)
+        self.assertEqual(spy.call_count, 1)
+
+    def test_e07_nested_resolution_is_retained_and_overrides_stay_lazy(self):
+        from unittest.mock import patch
+        class CountedMapping(dict):
+            reads = 0
+            def items(self):
+                self.reads += 1
+                return super().items()
+        converted = []
+        invalid = object()
+        def port(value):
+            converted.append(value)
+            if value is invalid:
+                raise ValueError('invalid configured port')
+            return int(value)
+        def connection(*, port: port = 80):
+            return port
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand()
+        def command(connection: connection):
+            return connection
+
+        for raw, argv, expected in ((5432, [], 5432),
+                                    (invalid, ['--port', '7000'], 7000)):
+            with self.subTest(argv=argv):
+                section = CountedMapping(port=raw)
+                app.config = {'connection': section}
+                converted.clear()
+                resolve = appeal._ConfigSection.from_mapping
+                with patch.object(appeal._ConfigSection, 'from_mapping',
+                                  wraps=resolve) as spy:
+                    self.assertEqual(app.process(argv).result, expected)
+                self.assertEqual(spy.call_count, 1)
+                self.assertEqual(section.reads, 1)
+                self.assertEqual(converted, ['7000'] if argv else [5432])
+
     def test_following_phase_owns_options_recognized_early(self):
         seen = []
         def point(x: int, y: int):
