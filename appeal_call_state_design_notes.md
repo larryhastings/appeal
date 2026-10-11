@@ -990,3 +990,11 @@ consuming the headings. It passes the already-built Plan and remaining row
 iterator, preserving strictness, empty-row skipping, text conversion, and
 per-row execution without rebuilding the Plan. Removed the duplicate parameter
 check and row-processing loop; mapped CSV handling is unchanged.
+
+## One reader per operation, separate Invocations per row
+
+Larry approved removing _read_group and _read_sequence. read_mapping now builds
+and calls its Invocation directly. read_iterable and mapped read_csv each create
+one _Reader holding strictness, then build and execute a separate Invocation for
+each row. Reader policy is reused; call state is not. Positional CSV continues
+to delegate to read_iterable. No conversion or execution-order changes.

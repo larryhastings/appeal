@@ -370,17 +370,6 @@ class _Reader:
                 _fail(f"missing option {rule.name!r}", path)
         return invocation
 
-def _read_group(plan, mapping, path, strict, boundary=True, text=False):
-    reader = _Reader(strict)
-    invocation = reader.mapping(plan, mapping, path, text, boundary)
-    return invocation()
-
-
-def _read_sequence(plan, items, path, strict, text=False):
-    reader = _Reader(strict)
-    invocation = reader.sequence(plan, items, path, text)
-    return invocation()
-
 
 def _read_fold(cls, data, strict, text=False, decorations=None):
     """
@@ -413,7 +402,9 @@ def read_mapping(callable, mapping, *, strict=True):
     if not isinstance(mapping, Mapping):
         raise AppealDataError(
             f"read_mapping needs a mapping, got {escaped(type(mapping).__name__)}")
-    return _read_group(plan, mapping, '', strict)
+    reader = _Reader(strict)
+    invocation = reader.mapping(plan, mapping)
+    return invocation()
 
 
 def _reject_unfeedable(plan):
@@ -443,11 +434,13 @@ def read_iterable(callable, iterable, *, strict=True):
     """
     plan = callable if isinstance(callable, Plan) else build_plan(callable)
     _reject_unfeedable(plan)
+    reader = _Reader(strict)
     results = []
     for row in iterable:
         if not row:
             continue
-        results.append(_read_sequence(plan, list(row), '', strict, text=True))
+        invocation = reader.sequence(plan, list(row), text=True)
+        results.append(invocation())
     return results
 
 
@@ -483,6 +476,7 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
                 f"read_csv: columns {previous} and {column} both map to "
                 f"parameter {_r(name)}")
         columns_by_name[name] = column
+    mapping_reader = _Reader(strict)
     results = []
     for row_number, row in enumerate(rows, 2):
         if not row:
@@ -491,6 +485,6 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
             raise AppealDataError(
                 f"read_csv: row {row_number} has {len(row)} values "
                 f"but only {len(names)} headings")
-        results.append(_read_group(
-            plan, dict(zip(names, row)), '', strict, text=True))
+        invocation = mapping_reader.mapping(plan, dict(zip(names, row)), text=True)
+        results.append(invocation())
     return results
