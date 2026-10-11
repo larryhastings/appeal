@@ -469,9 +469,7 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     except StopIteration:
         return []
     if first_row_map is None:
-        _reject_unfeedable(plan)
-        return [_read_sequence(plan, list(row), '', strict, text=True)
-                for row in rows if row]
+        return read_iterable(plan, rows, strict=strict)
     try:
         names = [first_row_map[h] for h in headings]
     except KeyError as e:

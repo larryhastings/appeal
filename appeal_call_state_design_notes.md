@@ -982,3 +982,11 @@ to the same parameter, in strict and lenient modes, before reading data rows.
 Unmapped positional CSV input continues to ignore heading names. Added tests
 for both collision forms, both strictness modes, no consumption of data rows,
 and unchanged positional CSV behavior. Draft documentation updated.
+
+## Positional CSV reuses the iterable reader
+
+Larry approved delegating read_csv's unmapped branch to read_iterable after
+consuming the headings. It passes the already-built Plan and remaining row
+iterator, preserving strictness, empty-row skipping, text conversion, and
+per-row execution without rebuilding the Plan. Removed the duplicate parameter
+check and row-processing loop; mapped CSV handling is unchanged.
