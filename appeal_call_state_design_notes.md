@@ -950,3 +950,14 @@ or the existing unknown-key error. Nested-option and other-command searches keep
 their original order and messages, including skipping commands whose Plans fail
 to build. Positional-name checks reuse slots_by_name. No new state or input
 semantics; existing config-diagnostic tests cover the extracted branches.
+
+## Structured-input sequence layout belongs to the Plan
+
+Larry approved caching the row-independent layout used by _Reader.sequence.
+Plan.sequence_layout lazily retains ordinary slots, trailing slots, and suffix
+required counts as tuples. The reader now only splits and assigns each row;
+CLI-only users do not compute this layout. Plan.clone clears the cache so a
+clone's layout refers to its own slots. Assignment rules are unchanged, including
+counting a nested call as one input item rather than its CLI operand count.
+Added a regression for lazy construction, reuse across rows and reader calls,
+omitted defaults, and clone independence.

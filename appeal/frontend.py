@@ -876,7 +876,7 @@ class Plan:
                   that threshold, or None for a bounded plan
     """
     __slots__ = ('callable', 'name', 'slots', 'options', 'flattened',
-                 '_mapping_fields', '_options_by_config_key',
+                 '_mapping_fields', '_options_by_config_key', '_sequence_layout',
                  'signature', 'named_parameters', 'slots_by_name',
                  'positional_parameters', 'positional_minimum',
                  'positional_maximum', 'required_keyword_only',
@@ -945,6 +945,7 @@ class Plan:
         self.callable = callable
         self.flattened = False
         self._mapping_fields = None
+        self._sequence_layout = None
         self.name = name
         self.slots = slots
         self.options = options
@@ -992,6 +993,24 @@ class Plan:
                     fields[name] = path
             self._mapping_fields = fields
         return self._mapping_fields
+
+    @property
+    def sequence_layout(self):
+        """Slots and suffix requirements for structured input, cached once.
+
+        Each nested call occupies one sequence item, regardless of how many
+        command-line operands it would consume. Trailing slots are reserved
+        from the end of each row; the remaining slots consume its body.
+        """
+        if self._sequence_layout is None:
+            slots = tuple(slot for slot in self.slots if not slot.trailing)
+            trailing = tuple(slot for slot in self.slots if slot.trailing)
+            required_after = [0] * (len(slots) + 1)
+            for index in range(len(slots) - 1, -1, -1):
+                required_after[index] = (
+                    required_after[index + 1] + bool(slots[index].required))
+            self._sequence_layout = slots, trailing, tuple(required_after)
+        return self._sequence_layout
 
     def _describe_call(self, signature):
         """Retain Python binding metadata alongside the CLI grammar.
@@ -1657,6 +1676,7 @@ class Plan:
             slots.append(ns)
         clone.slots = slots
         clone._mapping_fields = None
+        clone._sequence_layout = None
         clone._options_by_config_key = None
         clone.slots_by_name = {slot.name: slot for slot in slots}
         return clone

@@ -24,6 +24,31 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_sequence_layout_is_lazy_and_reused_across_rows(self):
+        from appeal.load import read_iterable
+
+        def point(x: int, y: int = 9):
+            return x, y
+
+        plan = frontend.build_plan(point)
+        self.assertIsNone(plan._sequence_layout)
+        self.assertEqual(read_iterable(plan, [['1'], ['2', '3']]),
+                         [(1, 9), (2, 3)])
+        layout = plan.sequence_layout
+        slots, trailing, required_after = layout
+        self.assertEqual(slots, tuple(plan.slots))
+        self.assertEqual(trailing, ())
+        self.assertEqual(required_after, (1, 0, 0))
+        self.assertEqual(read_iterable(plan, [['4']]), [(4, 9)])
+        self.assertIs(plan.sequence_layout, layout)
+
+        clone = plan.clone()
+        self.assertIsNone(clone._sequence_layout)
+        self.assertIsNot(clone.sequence_layout, layout)
+        for original, copied in zip(slots, clone.sequence_layout[0]):
+            self.assertIsNot(original, copied)
+        self.assertEqual(read_iterable(clone, [['5']]), [(5, 9)])
+
     def test_command_phases_use_selected_child_without_rebuilding_table(self):
         from unittest.mock import patch
         def empty():

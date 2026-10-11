@@ -334,18 +334,11 @@ class _Reader:
         return invocation
 
     def sequence(self, plan, items, path='', text=False):
-        trailing = [slot for slot in plan.slots if slot.trailing]
+        slots, trailing, required_after = plan.sequence_layout
         split = len(items) - len(trailing)
         reserved = items[split:] if trailing else []
         body = items[:split] if trailing else items
 
-        # Sequence arity is in items, not CLI tokens: a nested call takes
-        # one item containing its mapping/sequence.
-        slots = [slot for slot in plan.slots if not slot.trailing]
-        required_after = [0] * (len(slots) + 1)
-        for index in range(len(slots) - 1, -1, -1):
-            required_after[index] = (
-                required_after[index + 1] + bool(slots[index].required))
         invocation = Invocation(plan)
         values = invocation
         offset = 0
