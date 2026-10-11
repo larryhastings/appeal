@@ -1397,7 +1397,10 @@ The same command, same converters, no command-line string:
 * `app.read_iterable(callable, iterable, *, strict=True)` — run it from an
   argv-style list.
 * `app.read_csv(callable, reader, *, first_row_map=None, strict=True)` —
-  run it per row of a CSV reader. With `first_row_map`, headings must map to
+  run it per row of a CSV reader. `first_row_map` renames only the headings
+  you list; other headings keep their names. For example,
+  `{'Full Name': 'name'}` changes `Full Name` but leaves `age` unchanged.
+  With `first_row_map`, headings must map to
   distinct parameter names; duplicates raise before data rows are read, even
   with `strict=False`. A row with more
   values than headings raises, even with `strict=False`. Shorter rows leave

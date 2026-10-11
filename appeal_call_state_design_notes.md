@@ -1031,3 +1031,14 @@ lenient mode. Explicitly declared options can still deliver values through
 because Invocation can store extra keywords. Documented the policy and added a
 regression covering strict rejection before execution, lenient omission, and
 explicit option delivery with either strictness setting. No behavior change.
+
+## CSV heading maps only need to list changed names
+
+Larry approved restoring 0.6.4's treatment of headings omitted from first_row_map:
+keep the heading as the parameter name. The former exhaustive-map requirement is
+removed. Unknown resulting keys still obey mapping strictness when a data row is
+read; duplicate destinations and surplus row values remain errors. Added tests
+for mixed renamed/unchanged headings, unknown keys in both modes, and collisions
+between renamed and unchanged headings. Updated the old exhaustive-map test to
+check an actual unknown row key. None still selects positional reading; the
+existing v1 behavior of an empty dict selecting name-based reading is unchanged.

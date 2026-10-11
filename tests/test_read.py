@@ -841,6 +841,25 @@ class TestFlattenedMapping(unittest.TestCase):
                 self.assertEqual(result, [(1, 2), (3, 9)])
                 readers.assert_called_once_with(True)
 
+    def test_csv_unlisted_headings_keep_their_names(self):
+        def person(name, age: int):
+            return name, age
+
+        for strict in (True, False):
+            self.assertEqual(appeal.read_csv(person,
+                [['Full Name', 'age'], ['Ada', '37']],
+                first_row_map={'Full Name': 'name'}, strict=strict),
+                [('Ada', 37)])
+        rows = [['Full Name', 'age', 'notes'], ['Ada', '37', 'extra']]
+        with self.assertRaisesRegex(appeal.DataError, "unrecognized key 'notes'"):
+            appeal.read_csv(person, rows, first_row_map={'Full Name': 'name'})
+        self.assertEqual(appeal.read_csv(person, rows,
+            first_row_map={'Full Name': 'name'}, strict=False), [('Ada', 37)])
+        with self.assertRaisesRegex(appeal.DataError,
+                "columns 1 and 2 both map to parameter 'name'"):
+            appeal.read_csv(person, [['Full Name', 'name']],
+                            first_row_map={'Full Name': 'name'})
+
     def test_mapped_csv_rejects_surplus_values_as_each_row_arrives(self):
         for strict in (True, False):
             with self.subTest(strict=strict):

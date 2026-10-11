@@ -443,7 +443,8 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     read_iterable for csv.reader-style input: the first row is the
     headings.  Without first_row_map the headings are discarded and
     rows feed positionally; with it, each heading maps to a
-    parameter name and rows feed read_mapping-style (strict= as in
+    parameter name (unlisted headings keep their names) and rows feed
+    read_mapping-style (strict= as in
     read_mapping). Mapped headings must name distinct parameters.
     Mapped rows may omit trailing values, but cannot contain
     more values than headings. Each row is checked as it is processed;
@@ -457,11 +458,7 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
         return []
     if first_row_map is None:
         return read_iterable(plan, rows, strict=strict)
-    try:
-        names = [first_row_map[h] for h in headings]
-    except KeyError as e:
-        raise AppealDataError(
-            f"read_csv: heading {_r(e.args[0])} isn't in first_row_map")
+    names = [first_row_map.get(heading, heading) for heading in headings]
     columns_by_name = {}
     for column, name in enumerate(names, 1):
         if name in columns_by_name:

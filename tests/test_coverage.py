@@ -771,15 +771,15 @@ def test_read_sequence_shapes():
             assert False, 'expected AppealConfigurationError'
         except AppealConfigurationError as e:
             assert 'position-feed' in str(e), e
-    # csv: empty reader reads nothing; a heading missing from
-    # first_row_map is a data error; mapped rows feed by name
+    # csv: empty reader reads nothing; unlisted headings keep their
+    # names, and unknown parameter names are rejected when reading a row
     assert read_csv(two, iter([])) == []
     assert read_csv(two, iter([['x', 'y'], ['1', '2']])) == [(1, 2)]
     got = read_csv(two, iter([['A', 'B'], ['1', '2']]),
                    first_row_map={'A': 'a', 'B': 'b'})
     assert got == [(1, 2)], got
     try:
-        read_csv(two, iter([['A', 'Z']]), first_row_map={'A': 'a'})
+        read_csv(two, iter([['A', 'Z'], ['1', '2']]), first_row_map={'A': 'a'})
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert "'Z'" in str(e), e
