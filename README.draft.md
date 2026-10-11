@@ -1397,7 +1397,11 @@ The same command, same converters, no command-line string:
 * `app.read_iterable(callable, iterable, *, strict=True)` — run it from an
   argv-style list.
 * `app.read_csv(callable, reader, *, first_row_map=None, strict=True)` —
-  run it per row of a CSV reader.
+  run it per row of a CSV reader. With `first_row_map`, a row with more
+  values than headings raises, even with `strict=False`. Shorter rows leave
+  the remaining parameters absent, subject to defaults and required-argument
+  checks. Rows are processed individually; a later error does not undo earlier
+  calls.
 
 Converter fields are nested under their parameter name by default:
 

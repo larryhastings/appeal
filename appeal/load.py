@@ -457,7 +457,9 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     headings.  Without first_row_map the headings are discarded and
     rows feed positionally; with it, each heading maps to a
     parameter name and rows feed read_mapping-style (strict= as in
-    read_mapping).
+    read_mapping). Mapped rows may omit trailing values, but cannot contain
+    more values than headings. Each row is checked as it is processed;
+    earlier calls are not undone if a later row fails.
     """
     plan = callable if isinstance(callable, Plan) else build_plan(callable)
     rows = iter(reader)
@@ -474,5 +476,14 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     except KeyError as e:
         raise AppealDataError(
             f"read_csv: heading {_r(e.args[0])} isn't in first_row_map")
-    return [_read_group(plan, dict(zip(names, row)), '', strict, text=True)
-            for row in rows if row]
+    results = []
+    for row_number, row in enumerate(rows, 2):
+        if not row:
+            continue
+        if len(row) > len(names):
+            raise AppealDataError(
+                f"read_csv: row {row_number} has {len(row)} values "
+                f"but only {len(names)} headings")
+        results.append(_read_group(
+            plan, dict(zip(names, row)), '', strict, text=True))
+    return results

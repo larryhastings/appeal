@@ -777,6 +777,32 @@ class TestFlattenedMapping(unittest.TestCase):
             {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
             (('a', 1), ('b', 2)))
 
+    def test_mapped_csv_rejects_surplus_values_as_each_row_arrives(self):
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                calls = []
+
+                def point(x: int, y: int = 9):
+                    calls.append((x, y))
+                    return x, y
+
+                def rows():
+                    yield ['X', 'Y']
+                    yield ['1', '2']
+                    self.assertEqual(calls, [(1, 2)])
+                    yield []
+                    yield ['3', '4', '999']
+                    self.fail('must stop reading after the invalid row')
+
+                with self.assertRaisesRegex(appeal.DataError,
+                        r'read_csv: row 4 has 3 values but only 2 headings'):
+                    appeal.read_csv(point, rows(), strict=strict,
+                                    first_row_map={'X': 'x', 'Y': 'y'})
+                self.assertEqual(calls, [(1, 2)])
+                self.assertEqual(appeal.read_csv(point,
+                    [['X', 'Y'], ['5']], strict=strict,
+                    first_row_map={'X': 'x', 'Y': 'y'}), [(5, 9)])
+
     def test_app_readers_preserve_flattened_declarations(self):
         app = appeal.Appeal()
         @app.flattened()

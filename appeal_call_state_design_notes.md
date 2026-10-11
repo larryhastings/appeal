@@ -961,3 +961,14 @@ clone's layout refers to its own slots. Assignment rules are unchanged, includin
 counting a nested call as one input item rather than its CLI operand count.
 Added a regression for lazy construction, reuse across rows and reader calls,
 omitted defaults, and clone independence.
+
+## Mapped CSV rows must not silently discard surplus values
+
+Larry approved rejecting rows longer than the headings when first_row_map is
+used. Check each row as it arrives, before zip can discard values; no advance
+scan or rollback. Earlier rows may already have executed, and shorter rows
+retain the existing missing-parameter/default behavior. The error identifies
+the row (headings count as row 1) and both lengths. This applies in strict and
+lenient modes: strict governs unknown mapping keys, not unnamed surplus values.
+Tests exercise both modes, earlier execution, stopping at the bad row, empty
+row numbering, and a shorter row using its default. Draft documentation updated.
