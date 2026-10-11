@@ -24,6 +24,32 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_command_phases_use_selected_child_without_rebuilding_table(self):
+        from unittest.mock import patch
+        def empty():
+            pass
+        def with_argument(value: int):
+            return value
+        for function in (empty, with_argument):
+            with self.subTest(function=function.__name__):
+                app = appeal.Appeal(name='tool')
+                app.command('chosen-name')(function)
+                app._compile_all()
+                child = app._children['chosen-name']
+                plan = child.plan
+                help_plan = child._help_plan()
+                with patch.object(app, '_table', side_effect=AssertionError(
+                        'must not rediscover the selected command')):
+                    phases = child._command_eras()
+                self.assertEqual([phase.kind for phase in phases],
+                                 ['command', 'help'] if function is empty
+                                 else ['command', 'help', 'aoo'])
+                for phase in phases:
+                    self.assertEqual(phase.word, 'chosen-name')
+                    self.assertIs(phase.callable, function)
+                self.assertIs(phases[1].plan, help_plan)
+                self.assertIs(phases[0 if function is empty else -1].plan, plan)
+
     def test_staged_execution_runs_once_and_preserves_kind_specific_results(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch

@@ -3465,7 +3465,7 @@ class Appeal:
             plan = self._plans.setdefault('help', plan)
         return plan
 
-    def _command_eras(self, word):
+    def _command_eras(self):
         """
         The eras a command word opens: the command era (the word; the
         command's plan too when it takes nothing), its help era, and
@@ -3476,14 +3476,14 @@ class Appeal:
         arguments-options-opargs eras, and that last era shares onward
         iff the command's share says so.
         """
-        node = self._children[word]
-        callable = self._table()[word]
-        plan = node.plan
+        word = self.name
+        callable = self._command_callable()
+        plan = self.plan
         takes = bool(plan.slots or plan.options)
         eras = [self.Era('command', None if takes else plan,
                          share=FORWARDS if takes else plan.share,
                          word=word, callable=callable)]
-        help_plan = node._help_plan()
+        help_plan = self._help_plan()
         if help_plan is not None:
             eras.append(self.Era('help', help_plan, immediate=True,
                                  share=FORWARDS, word=word, callable=callable))
@@ -3598,7 +3598,7 @@ class Appeal:
                                                       # a cycling set's previous
             child = self._children[word]
             own, subsections = child._split_config(sections.get(word, {}))
-            for era in self._command_eras(word):
+            for era in child._command_eras():
                 # A bare command marker has no arguments to scan; its body
                 # and help phases follow with their own Plans.
                 if era.plan is not None:

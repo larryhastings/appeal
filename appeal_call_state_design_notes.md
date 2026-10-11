@@ -919,3 +919,13 @@ layout as permitting bare None; the existing suite caught that mistake during
 implementation. The new method uses an explicit instance local and tuple, and
 the regression verifies the actual original behavior for all four call kinds,
 single execution, preserved existing error usage, and no log entry on failure.
+
+## Command-phase construction belongs to the selected child
+
+Larry approved moving _command_eras() onto the selected child node. _run_node
+already resolved that child; construction now reads its name, registered callable,
+Plan, and help Plan directly, rather than looking the child up again and rebuilding
+the parent's entire command table to retrieve the callable. Registration stores
+each node under its own name, including explicitly named commands. Added a test
+for nullary and argument-taking commands with help enabled, checking phase shape,
+command spelling, Plan/callable identity, and no parent-table reconstruction.
