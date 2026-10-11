@@ -832,19 +832,13 @@ class _ConfigSection:
     def from_mapping(cls, plan, table_words, config, command_plan_for,
                      strict=True):
         """
-        Config's stage 1: resolve a section's keys against its plan
-        (Larry, 2026-09-11: the config mirrors the CONVERTER tree as it
-        mirrors the command tree--nested only, no flat keys).  At a level,
-        a key names an option (by its config key) or a positional parameter.
-        Nested converter parameters take mappings addressing their own parameters.
-        Returns a _ConfigSection tree retaining supplied calls and leaf values.
-        Empty sections remain present. Anything else
-        refuses, naming what the key is (a
-        config file is end-user input, so loudness is AppealDataError);
-        strict=False (ruled 2026-08-29, Larry confirmed 2026-09-18: the
-        rc-file-adaptation case)
-        instead SKIPS every key that can't layer: take what's mine, ignore
-        the rest.
+        Resolve config names once, retaining destinations and unconverted values.
+
+        Keys name options or positional parameters; nested positional calls
+        have their own mappings. Explicitly empty sections remain present.
+        In lenient mode, ignore unknown keys and malformed nested sections.
+        Repeated positional slots are unsupported in either mode because a
+        config key cannot identify which occurrence it supplies.
         """
         from .frontend import Terminal, OptionValuePlan
         from collections.abc import Mapping
@@ -864,7 +858,7 @@ class _ConfigSection:
                 if slot is not None and isinstance(slot.child, (Terminal, OptionValuePlan)):
                     section.values.append((slot, value, where))
                     continue
-                if slot is not None and not isinstance(slot.child, Terminal):
+                if slot is not None:
                     if not isinstance(value, Mapping):
                         if not strict:
                             continue

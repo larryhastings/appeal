@@ -777,6 +777,44 @@ class TestFlattenedMapping(unittest.TestCase):
             {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
             (('a', 1), ('b', 2)))
 
+    def test_path_conversion_resolves_path_classes_once(self):
+        import pathlib
+        from unittest.mock import patch
+        from appeal import load as input_module
+
+        def command(path: pathlib.Path):
+            return path
+
+        with patch.object(input_module, '_path_classes',
+                          wraps=input_module._path_classes) as classes:
+            self.assertEqual(appeal.read_mapping(command, {'path': 'example'}),
+                             pathlib.Path('example'))
+        self.assertEqual(classes.call_count, 1)
+        with self.assertRaises(appeal.DataError):
+            appeal.read_mapping(command, {'path': 42})
+
+    def test_row_readers_reuse_policy_without_reusing_call_state(self):
+        from unittest.mock import patch
+        from appeal import load as input_module
+
+        def command(x: int, y: int = 9):
+            return x, y
+
+        for source in ('iterable', 'positional_csv', 'mapped_csv'):
+            with self.subTest(source=source):
+                with patch.object(input_module, '_Reader',
+                                  wraps=input_module._Reader) as readers:
+                    rows = [['1', '2'], ['3']]
+                    if source == 'iterable':
+                        result = appeal.read_iterable(command, rows)
+                    else:
+                        headings = [['X', 'Y']]
+                        mapping = {'X': 'x', 'Y': 'y'} if source == 'mapped_csv' else None
+                        result = appeal.read_csv(command, headings + rows,
+                                                 first_row_map=mapping)
+                self.assertEqual(result, [(1, 2), (3, 9)])
+                readers.assert_called_once_with(True)
+
     def test_mapped_csv_rejects_surplus_values_as_each_row_arrives(self):
         for strict in (True, False):
             with self.subTest(strict=strict):

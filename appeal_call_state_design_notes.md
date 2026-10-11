@@ -998,3 +998,26 @@ and calls its Invocation directly. read_iterable and mapped read_csv each create
 one _Reader holding strictness, then build and execute a separate Invocation for
 each row. Reader policy is reused; call state is not. Positional CSV continues
 to delegate to read_iterable. No conversion or execution-order changes.
+
+## Batched input-path cleanup
+
+Larry clarified the review workflow: batch straightforward fixes and readability
+cleanup rather than requesting approval for each small edit. Continue to discuss
+new semantic decisions and substantial design changes before implementing them.
+
+Reviewed load.py and the config-section builder together. Path conversion now
+retrieves path classes once per value and uses the frontend's existing list of
+supported class names, without importing pathlib or permanently caching it.
+Removed the single-use _is_path_class and _vet_keys wrappers; mapping validation
+uses the field lookup it already obtained. Removed values aliases of Invocation,
+made build-then-call explicit in config and top-level Option reading, and moved
+invariant Option-method shape checks outside the occurrence loop. Replaced an
+always-raising options loop with an explicit first-option check. The config
+builder no longer retests an already-excluded Terminal case, and its docstring
+now describes retained input and strictness directly.
+
+No input-policy changes. Added regressions for one path-class lookup per converted
+path and one reader per multi-row operation with independent row defaults. Full
+suite (including 34 reader tests) and all 18 call-state specification tests pass.
+The broader review and migration inventory remain open; this closes the small
+cleanup batch, not the entire project review.

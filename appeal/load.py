@@ -22,7 +22,7 @@
 
 from collections.abc import Mapping, Sequence
 
-from .frontend import build_plan
+from .frontend import build_plan, _PATHLIB_LEAVES
 from .frontend import Terminal, NO_DEFAULT, Plan, Nullary, Value, Slot, Fold, OptionValuePlan
 from .converters import boolean, Validator
 from .backend import Invocation, DeferredValue, _Fold, _FoldOccurrence
@@ -47,8 +47,9 @@ class ConfigValue(DeferredValue):
         target = self.target
         try:
             if isinstance(target, Slot):
-                self.value = _Reader(self.strict).operand(
-                    target.child, self.raw, self.path, False)()
+                reader = _Reader(self.strict)
+                value = reader.operand(target.child, self.raw, self.path, False)
+                self.value = value()
             elif target.is_flag:
                 _read_bool(self.raw, self.path)
                 self.value = target.present
@@ -96,18 +97,12 @@ _LEAF_TYPES = {int: ('an int', (int,)),
                complex: ('a complex', (int, float, complex))}
 
 
-def _is_path_class(converter):
-    return converter in _path_classes()
-
-
 def _path_classes():
     import sys
     pathlib = sys.modules.get('pathlib')
     if pathlib is None:
         return ()
-    return tuple(getattr(pathlib, name) for name in
-                 ('PurePath', 'PurePosixPath', 'PureWindowsPath',
-                  'Path', 'PosixPath', 'WindowsPath'))
+    return tuple(getattr(pathlib, name) for name in _PATHLIB_LEAVES)
 
 
 def _wrong_type(label, value, path):
@@ -147,8 +142,10 @@ def _convert(converter, value, path, text=False):
         # a mapping is TYPED data (Larry, 2026-09-11): a leaf gets its
         # own type, never a string to convert--'1' for an int refuses
         expected = _LEAF_TYPES.get(converter)
-        if expected is None and _is_path_class(converter):
-            expected = ('a path', (str,) + _path_classes())
+        if expected is None:
+            path_classes = _path_classes()
+            if converter in path_classes:
+                expected = ('a path', (str,) + path_classes)
         if expected is not None:
             label, types = expected
             if not isinstance(value, types) or isinstance(value, bool):
@@ -192,14 +189,6 @@ def _mapping_option_value(cls, value, path, text):
     return {_convert(cls._key_converter, k, path, text):
             _convert(cls._value_converter, v, path, text)
             for k, v in value.items()}
-
-
-def _vet_keys(plan, mapping, path):
-    "Every key must belong to this explicitly declared mapping level."
-    claimed = plan.mapping_fields
-    for key in mapping:
-        if key not in claimed:
-            _fail(f"unrecognized key {key!r}", path)
 
 
 class _InputValue(DeferredValue):
@@ -268,14 +257,14 @@ class _Reader:
         if not _is_sequence(data):
             _fail(f"expected a sequence of occurrences, got {data!r}", path)
         fold = _Fold(cls, default, path)
+        single_slot = len(plan.slots) == 1
+        nested_option = single_slot and isinstance(plan.slots[0].child, OptionValuePlan)
         for index, value in enumerate(data):
             here = f'{path}[{index}]'
-            if (not isinstance(value, Mapping) and not _is_sequence(value)
-                    and len(plan.slots) != 1):
+            is_mapping = isinstance(value, Mapping)
+            if not is_mapping and not _is_sequence(value) and not single_slot:
                 _fail(f"{cls.__name__} expected a mapping or a sequence, got {value!r}", here)
-            if (len(plan.slots) == 1
-                    and isinstance(plan.slots[0].child, OptionValuePlan)
-                    and not isinstance(value, Mapping)):
+            if nested_option and not is_mapping:
                 # A nested accumulator's sequence is the one parameter's
                 # value, not a row of parameters for the enclosing call.
                 invocation = self.sequence(plan, [value], here, text)
@@ -290,11 +279,12 @@ class _Reader:
         # belong to that parent, so only actual mapping boundaries vet keys.
         # Resolve the declared layout even when unknown keys are ignored:
         # conflicting flattened names are configuration errors, not input policy.
-        plan.mapping_fields
+        fields = plan.mapping_fields
         if self.strict and boundary:
-            _vet_keys(plan, mapping, path)
+            for key in mapping:
+                if key not in fields:
+                    _fail(f"unrecognized key {key!r}", path)
         invocation = Invocation(plan)
-        values = invocation
         for slot in plan.slots:
             here = _sub(path, slot.name)
             child = slot.child
@@ -302,15 +292,15 @@ class _Reader:
                 value = mapping.get(slot.name, ())
                 if not _is_sequence(value):
                     _fail(f"expected a sequence, got {value!r}", here)
-                values[slot.name] = [
+                invocation[slot.name] = [
                     self.operand(child, item, here, text) for item in value]
             elif isinstance(child, Plan) and child.flattened:
                 if (slot.default is NO_DEFAULT
                         or child.mapping_fields.keys() & mapping.keys()):
-                    values[slot.name] = self.mapping(
+                    invocation[slot.name] = self.mapping(
                         child, mapping, path, text, boundary=False)
             elif slot.name in mapping:
-                values[slot.name] = self.operand(
+                invocation[slot.name] = self.operand(
                     child, mapping[slot.name], here, text)
             elif isinstance(child, Terminal):
                 if slot.default is NO_DEFAULT:
@@ -340,14 +330,13 @@ class _Reader:
         body = items[:split] if trailing else items
 
         invocation = Invocation(plan)
-        values = invocation
         offset = 0
         for index, slot in enumerate(slots):
             here = _sub(path, slot.name)
             remaining = len(body) - offset
             if slot.repeat:
                 take = max(0, remaining - required_after[index + 1])
-                values[slot.name] = [
+                invocation[slot.name] = [
                     self.operand(slot.child, value, here, text)
                     for value in body[offset:offset + take]]
                 offset += take
@@ -356,14 +345,14 @@ class _Reader:
                 continue
             if offset >= len(body):
                 _fail(f"ran out of values ({slot.name!r} is next)", path)
-            values[slot.name] = self.operand(
+            invocation[slot.name] = self.operand(
                 slot.child, body[offset], here, text)
             offset += 1
 
         if offset < len(body):
             _fail(f"{len(body) - offset} leftover value(s)", path)
         for slot, value in zip(trailing, reserved):
-            values[slot.name] = self.operand(
+            invocation[slot.name] = self.operand(
                 slot.child, value, _sub(path, slot.name), text)
         for rule in plan.options:
             if rule.required:
@@ -379,7 +368,9 @@ def _read_fold(cls, data, strict, text=False, decorations=None):
     """
     plan = build_plan(cls.option, name=cls.__name__, method_of=cls.__name__,
                       decorations=decorations)
-    return _Reader(strict).fold(cls, plan, data, None, cls.__name__, text)()
+    reader = _Reader(strict)
+    fold = reader.fold(cls, plan, data, None, cls.__name__, text)
+    return fold()
 
 
 def read_mapping(callable, mapping, *, strict=True):
@@ -414,10 +405,11 @@ def _reject_unfeedable(plan):
             raise AppealConfigurationError(
                 f"read_iterable can't position-feed keyword-only "
                 f"parameter {_r(slot.name)}")
-    for o in plan.options:
+    if plan.options:
+        option = plan.options[0]
         raise AppealConfigurationError(
             f"read_iterable can't position-feed keyword-only "
-            f"parameter {_r(o.name)}")
+            f"parameter {_r(option.name)}")
     if plan.var_keyword:
         raise AppealConfigurationError(
             f"read_iterable can't position-feed keyword-only "
