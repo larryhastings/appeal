@@ -457,7 +457,8 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     headings.  Without first_row_map the headings are discarded and
     rows feed positionally; with it, each heading maps to a
     parameter name and rows feed read_mapping-style (strict= as in
-    read_mapping). Mapped rows may omit trailing values, but cannot contain
+    read_mapping). Mapped headings must name distinct parameters.
+    Mapped rows may omit trailing values, but cannot contain
     more values than headings. Each row is checked as it is processed;
     earlier calls are not undone if a later row fails.
     """
@@ -476,6 +477,14 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     except KeyError as e:
         raise AppealDataError(
             f"read_csv: heading {_r(e.args[0])} isn't in first_row_map")
+    columns_by_name = {}
+    for column, name in enumerate(names, 1):
+        if name in columns_by_name:
+            previous = columns_by_name[name]
+            raise AppealDataError(
+                f"read_csv: columns {previous} and {column} both map to "
+                f"parameter {_r(name)}")
+        columns_by_name[name] = column
     results = []
     for row_number, row in enumerate(rows, 2):
         if not row:

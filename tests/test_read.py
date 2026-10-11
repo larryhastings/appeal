@@ -803,6 +803,29 @@ class TestFlattenedMapping(unittest.TestCase):
                     [['X', 'Y'], ['5']], strict=strict,
                     first_row_map={'X': 'x', 'Y': 'y'}), [(5, 9)])
 
+    def test_mapped_csv_rejects_duplicate_destinations_before_reading_rows(self):
+        def point(x: int):
+            self.fail('must not invoke a command with duplicate destinations')
+
+        for headings in (['X', 'X'], ['X', 'Other X']):
+            for strict in (True, False):
+                with self.subTest(headings=headings, strict=strict):
+                    def rows():
+                        yield headings
+                        self.fail('must reject headings before reading data rows')
+
+                    with self.assertRaises(appeal.DataError) as caught:
+                        appeal.read_csv(point, rows(), strict=strict,
+                            first_row_map={'X': 'x', 'Other X': 'x'})
+                    self.assertEqual(str(caught.exception),
+                        "read_csv: columns 1 and 2 both map to parameter 'x'")
+
+        # Without a heading map, headings do not assign parameter names.
+        def pair(x: int, y: int):
+            return x, y
+        self.assertEqual(appeal.read_csv(pair,
+            [['X', 'X'], ['1', '2']]), [(1, 2)])
+
     def test_app_readers_preserve_flattened_declarations(self):
         app = appeal.Appeal()
         @app.flattened()

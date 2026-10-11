@@ -972,3 +972,13 @@ the row (headings count as row 1) and both lengths. This applies in strict and
 lenient modes: strict governs unknown mapping keys, not unnamed surplus values.
 Tests exercise both modes, earlier execution, stopping at the bad row, empty
 row numbering, and a shorter row using its default. Draft documentation updated.
+
+## Mapped CSV headings must have distinct destinations
+
+Larry approved rejecting duplicate destination names after translating headings
+through first_row_map. The error names both column numbers and their shared
+parameter. This catches repeated headings as well as distinct headings mapped
+to the same parameter, in strict and lenient modes, before reading data rows.
+Unmapped positional CSV input continues to ignore heading names. Added tests
+for both collision forms, both strictness modes, no consumption of data rows,
+and unchanged positional CSV behavior. Draft documentation updated.
