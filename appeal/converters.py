@@ -18,7 +18,7 @@ def convert(converter, text, name):
     TypeError from the converter becomes a UsageError naming
     the parameter and the offending text.  (Appeal-internal: the
     engine's per-operand conversion primitive.  The usage line is
-    attached later, at the dispatch boundary--see _run_node.)
+    attached later, at the dispatch boundary--see _scan_node.)
     """
     try:
         return converter(text)

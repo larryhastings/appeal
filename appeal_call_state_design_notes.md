@@ -5,7 +5,7 @@ by implementation checkpoints; the current-status summary below supersedes
 older TODO labels and design decisions in the chronological notes.
 This is not the general delta-review report.
 
-## Current review status — October 9, 2026
+## Current review status — October 11, 2026
 
 - Delta review E01–E09: addressed. E02 and E07 were explicitly reverified and
   closed with permanent regression tests; E08 was implemented in sibling big.
@@ -16,9 +16,10 @@ This is not the general delta-review report.
   NOT a deprecated alias. Earlier alias decisions below are superseded.
 - Readability work implemented: Invocation interface, consumed/deferred work
   queues, _EraState.scan, parsing diagnostics on _ParseState, _queue_default,
-  and staged/_StagedCall names. _run_node uses ran_a_command and no return value.
-- Still open: whole-function reread of _run_node and the broader config/argv
-  guided review. Renaming _run_node to _scan_node was proposed but not applied.
+  and staged/_StagedCall names. The whole-function traversal readability pass
+  is complete: _run_node is now _scan_node, with comments explaining the scan
+  sequence. It retains ran_a_command and no return value.
+- Still open: the broader config/argv guided review.
 - Migration audit: execution/CLI documentation batch completed below; the full
   0.6.4 public API inventory remains open, especially constructor/decorator
   controls, readers, presentation APIs, and remaining converter details.
@@ -929,3 +930,13 @@ the parent's entire command table to retrieve the callable. Registration stores
 each node under its own name, including explicitly named commands. Added a test
 for nullary and argument-taking commands with help enabled, checking phase shape,
 command spelling, Plan/callable identity, and no parent-table reconstruction.
+
+## Node traversal: final readability pass
+
+Renamed _run_node to _scan_node, including its callers and direct regression
+test. The docstring follows the traversal: precommands, selected command
+arguments, subcommands, then the default when no command was selected. Short
+comments explain ancestor handoff, repeated command paths, and descent at end
+of input. Processor's overview now describes scanning and deferred execution
+without the historical parcel terminology. Kept the traversal inline and
+ran_a_command unchanged; no control-flow or behavior changes.

@@ -176,7 +176,7 @@ class InvocationTests(unittest.TestCase):
             return spot
 
         argv = ['--spot', '1', '2', 'name']
-        app._run_node(appeal._ParseState(argv), top=True)
+        app._scan_node(appeal._ParseState(argv), top=True)
         self.assertEqual(seen, [])
         self.assertEqual(app.process(argv).result, (1, 2))
         self.assertCountEqual(seen, [('first', 'name'), ('point', 1, 2),

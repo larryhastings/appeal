@@ -414,7 +414,7 @@ class DataError(AppealError):
         # usage: the error's TRAILER--a callable usage(file) -> str that
         # renders what prints under the message (a `usage: <line>`, or a
         # base-help page) for that output stream, or None.  Attached at
-        # the dispatch boundary (see _run_node); the catchers (run(),
+        # the dispatch boundary (see _scan_node); the catchers (run(),
         # the REPL) call it with their error stream.
         self.usage = usage
         # the parameter/option name the error is ABOUT, when one
@@ -1257,21 +1257,16 @@ class Processor:
         if not self.app.root._lazy:         # eager: build every command's plan
             self.app._compile_all()         # up front (once) so config errors
                                             # surface at startup, not on invoke
-        # Larry's three passes (2026-09-07).  PARCEL+SCAN: _run_node walks
-        # the whole line, parceling each era onto its converters and
-        # checking structure--running NO user code--and queues calls to
-        # execute.  A structural problem anywhere ends the parcel: it's
-        # NOTED, not raised yet.  Then the IMMEDIATE eras that scanned
-        # clean (the metadata precommand: -h/--version) execute--they
-        # outrank a problem later on the command line. Then the problem, if any,
-        # is raised; else EXECUTE the rest left to right, converting each
-        # call's records in token order as it runs (a later conversion
-        # error doesn't un-run an earlier command; [[streaming-dispatch]]).
+        # Scan and queue calls without running user converters or handlers.
+        # Save structural errors so immediate actions such as help can run
+        # first. If none halts execution, raise the saved error or execute
+        # the remaining calls in order. A later conversion error does not
+        # undo an earlier command; see [[streaming-dispatch]].
         state = _ParseState(args)
         staged = state.staged
         problem = None
         try:
-            self.app._run_node(state, top=True)
+            self.app._scan_node(state, top=True)
         except AppealDataError as e:
             problem = e
         env = {}                            # class-as-app instance store
@@ -3548,16 +3543,17 @@ class Appeal:
             per_plan.setdefault(id(plan), {})[key] = value
         return per_plan
 
-    def _run_node(self, state, top, sections=None):
+    def _scan_node(self, state, top, sections=None):
         """
-        Parcel and scan one set node's eras--its head eras, then the
-        eras each command word opens--queuing staged calls to execute;
-        recurse for subcommands.  Runs no user code: converters are
-        instantiated (Appeal's classes) and tokens are parceled onto
-        them as records. A word the node can't own is pushed back for its
-        parent.  A structural error raises (the caller notes it: pass 2
-        raises it after the immediate eras run).  sections: this node's
-        command words' config sections (the root splits its own).
+        Scan this node's precommands, then its selected commands.
+
+        For each command word, scan its arguments and descend into its
+        subcommands. Queue the default if input ends without selecting a
+        command. Calls are staged, not executed here.
+
+        Nested nodes leave unrecognized words for their parent; the top
+        node reports them as errors. sections holds config sections keyed
+        by command word; the top node splits these from the root config.
         """
         self._finalize()
         table = self._table()
@@ -3578,24 +3574,23 @@ class Appeal:
         while state.words:
             word = state.words.popleft()
             if word == '--' and not state.dashdash:
-                # the first `--` is the marker; every `--` after it is an
-                # ordinary token (Larry, 2026-09-18).  Here, where a
-                # command word goes, that makes a later `--` a word nobody
-                # has: it falls through to the unknown-command diagnosis.
-                # The marker forces nothing beyond this position--click's
-                # rule: the word's own eras start fresh (Larry, 2026-09-08)
+                # Consume only the first marker. Later '--' tokens are
+                # literal command words; command phases handle their own
+                # option boundaries.
                 state.dashdash = True
                 continue
             if word not in table:
                 if not top:
-                    state.words.appendleft(word) # a parent may own it
-                    state.popped.append(self)    # ...this set tried and passed
+                    # Let an ancestor recognize the word, remembering this
+                    # node for suggestions if no ancestor recognizes it.
+                    state.words.appendleft(word)
+                    state.popped.append(self)
                     return
                 raise state.unrecognized_word(self, word)
-            state.popped.clear()                       # a word found: a fresh chain
-            depth = len(self._words())                # root: 0
-            state.path[depth:] = [word]                # this set's word, replacing
-                                                      # a cycling set's previous
+            state.popped.clear()
+            # Replace the previous command path when commands repeat.
+            depth = len(self._words())
+            state.path[depth:] = [word]
             child = self._children[word]
             own, subsections = child._split_config(sections.get(word, {}))
             for era in child._command_eras():
@@ -3606,17 +3601,12 @@ class Appeal:
                     _EraState(self, era, config=config).scan(state, table)
             ran_a_command = True
 
-            # recurse into the command's subcommand node: it may dispatch a
-            # subcommand OR (the line stops at the parent) run that node's
-            # default command -- so recurse even at end-of-line when a default
-            # is waiting.  Every command has a child node (lazy registration);
-            # only enter one that actually has subcommands or a default.
+            # Descend even at end of input: the child may have a default.
             if child._has_commands or child._node_default is not None:
-                child._run_node(state, top=False, sections=subsections)
+                child._scan_node(state, top=False, sections=subsections)
             if not self._node_repeat and state.words:
-                # this set doesn't cycle: the leftover word goes up to an
-                # ancestor whose set does (the parent's loop re-dispatches it);
-                # at the top with nothing to claim it, it's unexpected
+                # This node accepts only one command. Leave remaining words
+                # for an ancestor, or report them if there is no ancestor.
                 if not top:
                     return
                 tok = state.words.popleft()
