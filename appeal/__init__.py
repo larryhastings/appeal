@@ -1170,60 +1170,66 @@ class _StagedCall:
         e._resolve(self.parser.root.invocation.plan)
 
     def execute(self, holder, env):
+        """Prepare, execute once, then record a successful result."""
         assert not self.done
         self.done = True
-        node = self.node
+
         invocation = self.parser.root.invocation
-        plan = invocation.plan
-        if plan.binds is not None:              # a method/BIC command: self is
-            invocation.plan_self = env.get(plan.binds)  # its class's instance, built by
-                                                # an earlier call
+        if invocation.plan.binds is not None:
+            # A previous call constructed the receiver for this method.
+            invocation.plan_self = env.get(invocation.plan.binds)
+
         _warn_deprecated_options(self.parser.invoked)
-        if self.kind == 'era':
-            try:
-                result = self.parser.execute()
-            except AppealError as e:
-                if isinstance(e, AppealDataError) and e.usage is None:
-                    e.usage = _global_trailer(node)     # outside any command's
-                e._resolve(plan)                        # era: global usage
-                raise
-            if plan.constructs is not None:     # a global class-as-app: its
-                env[plan.constructs] = result   # methods bind to this
-            holder.instances.append(            # eras log (None,
-                (None, result                   #  instance-or-None)
-                 if plan.constructs is not None else None))
-            return result
-        if self.kind == 'default':
-            # a set's default handler answers a line that stopped at the
-            # set: a usage error it raises wears the set's page--the
-            # command summary at the root, the command's page (its
-            # subcommands listed) below (Larry's rule, 2026-09-09)
-            try:
-                result = self.parser.execute()
-            except AppealError as e:
-                if isinstance(e, AppealDataError) and e.usage is None:
-                    e.usage = _overview_trailer(node)
-                e._resolve(node.plan)
-                raise
-            holder.instances.append((None, None))
-            return result
-        if self.kind == 'help':
-            # a command's help era (immediate): -h present prints the
-            # command's page and exits; absent, nothing--and nothing logged
-            return self.parser.execute()
-        if node._children[self.word]._node_restriction == 'deprecated':
-            print(f"warning: command {self.word!r} is deprecated",
-                  file=_sys.stderr)
+        if self.kind == 'command':
+            command = self.node._children[self.word]
+            if command._node_restriction == 'deprecated':
+                print(f"warning: command {self.word!r} is deprecated",
+                      file=_sys.stderr)
+
         try:
             result = self.parser.execute()
-        except AppealError as e:
-            self.attach_usage(e)
+        except AppealError as error:
+            self._attach_execution_error(error)
             raise
-        if plan.constructs is not None:         # a class command: stash instance
-            env[plan.constructs] = result
-        instance = result if _is_class_command(self.callable) else None
-        holder.instances.append((self.callable, instance))
+
+        self._record_result(holder, env, result)
         return result
+
+    def _attach_execution_error(self, error):
+        """Give a failure the usage context belonging to this kind of call."""
+        if self.kind == 'help':
+            return
+        if self.kind == 'command':
+            self.attach_usage(error)
+            return
+        if self.kind == 'era':
+            trailer = _global_trailer
+            plan = self.parser.root.invocation.plan
+        else:  # default handler: describe the node, not the handler's signature
+            trailer = _overview_trailer
+            plan = self.node.plan
+        if isinstance(error, AppealDataError) and error.usage is None:
+            error.usage = trailer(self.node)
+        error._resolve(plan)
+
+    def _record_result(self, holder, env, result):
+        """Keep constructed receivers for later calls and append the log entry."""
+        if self.kind == 'help':
+            return
+        if self.kind == 'default':
+            holder.instances.append((None, None))
+            return
+
+        plan = self.parser.root.invocation.plan
+        if plan.constructs is not None:
+            env[plan.constructs] = result
+        if self.kind == 'era':
+            instance = result if plan.constructs is not None else None
+            entry = (None, instance)
+        else:  # ordinary command: retain the exact registered callable
+            instance = result if _is_class_command(self.callable) else None
+            entry = (self.callable, instance)
+        holder.instances.append(entry)
 
 
 class Processor:

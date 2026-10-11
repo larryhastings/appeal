@@ -24,6 +24,50 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_staged_execution_runs_once_and_preserves_kind_specific_results(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from appeal import backend
+        def command():
+            pass
+        plan = frontend.build_plan(command)
+        node = SimpleNamespace(plan=plan, _children={
+            'command': SimpleNamespace(_node_restriction=None)})
+        for kind, entries in (('era', [(None, None)]), ('default', [(None, None)]),
+                              ('help', []), ('command', [(command, None)])):
+            with self.subTest(kind=kind):
+                parser = SimpleNamespace(
+                    root=backend.converter_for(plan)(), invoked=[],
+                    execute=Mock(return_value='result'))
+                call = appeal._StagedCall(kind, node, parser,
+                                          word='command', callable=command)
+                holder = SimpleNamespace(instances=[])
+                self.assertEqual(call.execute(holder, {}), 'result')
+                parser.execute.assert_called_once_with()
+                self.assertEqual(holder.instances, entries)
+                with self.assertRaises(AssertionError):
+                    call.execute(holder, {})
+                parser.execute.assert_called_once_with()
+
+                error = appeal.UsageError('failed')
+                error.usage = object()
+                original_usage = error.usage
+                parser.execute = Mock(side_effect=error)
+                call = appeal._StagedCall(kind, node, parser,
+                                          word='command', callable=command)
+                holder.instances.clear()
+                with patch.object(error, '_resolve') as resolve:
+                    with self.assertRaises(appeal.UsageError) as raised:
+                        call.execute(holder, {})
+                    if kind == 'help':
+                        resolve.assert_not_called()
+                    else:
+                        resolve.assert_called_once_with(plan)
+                self.assertIs(raised.exception, error)
+                self.assertIs(error.usage, original_usage)
+                parser.execute.assert_called_once_with()
+                self.assertEqual(holder.instances, [])
+
     def test_staged_call_captures_phase_policy_from_its_parser(self):
         from _collections import deque
         from appeal import backend

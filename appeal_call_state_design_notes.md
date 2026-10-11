@@ -902,3 +902,20 @@ selected command spelling, callable for exact registered logging identity (E04),
 done for the execute-once assertion, and the captured immediate policy consumed
 by Processor. None is replaced by re-resolving a callable or command identity.
 Added a phase-policy regression covering all four kinds and snapshot behavior.
+
+## Staged-call review: one execution flow
+
+Larry approved separating execution from phase-specific failure presentation and
+result recording. execute() now binds the method receiver, issues warnings,
+executes the parser at one site, annotates AppealError through
+_attach_execution_error(), and records success through _record_result(). Help
+errors remain untouched; defaults retain the node overview; command errors use
+their existing usage context. Constructed receivers and registered-callable log
+identity are preserved. No class hierarchy or new execution mode.
+
+Correction to the proposed example: the old precommand log expression ALWAYS
+produced a tuple, (None, instance-or-None). I misread the comma/conditional
+layout as permitting bare None; the existing suite caught that mistake during
+implementation. The new method uses an explicit instance local and tuple, and
+the regression verifies the actual original behavior for all four call kinds,
+single execution, preserved existing error usage, and no log entry on failure.
