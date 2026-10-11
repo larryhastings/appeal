@@ -940,3 +940,13 @@ comments explain ancestor handoff, repeated command paths, and descent at end
 of input. Processor's overview now describes scanning and deferred execution
 without the historical parcel terminology. Kept the traversal inline and
 ran_a_command unchanged; no control-flow or behavior changes.
+
+## Config construction: separate rejected-key diagnostics
+
+Larry approved extracting _ConfigSection._unknown_key() from from_mapping().
+The builder retains strictness decisions and valid assignment construction;
+the new static method returns the error explaining where a rejected key belongs,
+or the existing unknown-key error. Nested-option and other-command searches keep
+their original order and messages, including skipping commands whose Plans fail
+to build. Positional-name checks reuse slots_by_name. No new state or input
+semantics; existing config-diagnostic tests cover the extracted branches.

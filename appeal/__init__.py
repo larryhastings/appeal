@@ -876,32 +876,43 @@ class _ConfigSection:
                     continue
                 if not strict:
                     continue
-                # say where the key actually lives, if anywhere
-                owner = _config_owner_of(plan, key)
-                if owner is not None:
-                    raise AppealDataError(
-                        f"config: {_r(key)} is an option of {_r(owner)}; put it "
-                        f"in the {_r(owner)} section", param=key)
-                for word in table_words:
-                    try:
-                        p = command_plan_for(word)
-                    except Exception:
-                        continue            # a command that can't build is no help
-                    if any(s.name == key for s in p.slots):
-                        raise AppealDataError(
-                            f"config: {_r(key)} is a positional argument "
-                            f"of {_r(word)}; put it in the {_r(word)} section",
-                            param=key)
-                    if any(o.config_key == key
-                           for owner, o in p.all_options()):
-                        raise AppealDataError(
-                            f"config: {_r(key)} is an option of {_r(word)}; "
-                            f"put it in the {_r(word)} section", param=key)
-                raise AppealDataError(
-                    f"config: {_r(key)} isn't an option here", param=key)
+                raise section._unknown_key(
+                    plan, key, table_words, command_plan_for)
             return section
 
         return walk(plan, config, '')
+
+    @staticmethod
+    def _unknown_key(plan, key, table_words, command_plan_for):
+        """Explain where an unrecognized config key belongs, if known."""
+        owner = _config_owner_of(plan, key)
+        if owner is not None:
+            return AppealDataError(
+                f"config: {_r(key)} is an option of {_r(owner)}; put it "
+                f"in the {_r(owner)} section", param=key)
+
+        for word in table_words:
+            try:
+                command_plan = command_plan_for(word)
+            except Exception:
+                # Failure to build another command must not replace
+                # the error about this config key.
+                continue
+
+            if key in command_plan.slots_by_name:
+                return AppealDataError(
+                    f"config: {_r(key)} is a positional argument "
+                    f"of {_r(word)}; put it in the {_r(word)} section",
+                    param=key)
+
+            if any(option.config_key == key
+                   for _, option in command_plan.all_options()):
+                return AppealDataError(
+                    f"config: {_r(key)} is an option of {_r(word)}; "
+                    f"put it in the {_r(word)} section", param=key)
+
+        return AppealDataError(
+            f"config: {_r(key)} isn't an option here", param=key)
 
 
 def _config_owner_of(plan, key):
