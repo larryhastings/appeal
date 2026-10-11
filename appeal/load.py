@@ -384,7 +384,9 @@ def read_mapping(callable, mapping, *, strict=True):
     at the current mapping level raises (ruled 2026-08-29, Larry confirmed 2026-09-18:
     fail loud by default);
     strict=False ignores such keys instead--for reading a slice of
-    somebody else's document.  An Option subclass folds: it reads
+    somebody else's document. **kwargs does not accept undeclared keys;
+    explicitly declared options may deliver their values through it.
+    An Option subclass folds: it reads
     a sequence of occurrences, option() per element.
     """
     if is_option(callable):

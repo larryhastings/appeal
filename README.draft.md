@@ -1405,6 +1405,11 @@ The same command, same converters, no command-line string:
   checks. Rows are processed individually; a later error does not undo earlier
   calls.
 
+Declaring `**kwargs` does not accept arbitrary mapping keys. Undeclared keys
+still raise in strict mode and are ignored with `strict=False`. Options
+explicitly declared with `@app.option(...)` can receive mapping values through
+`**kwargs`; only those declared names are accepted.
+
 Converter fields are nested under their parameter name by default:
 
 ```python

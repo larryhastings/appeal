@@ -777,6 +777,32 @@ class TestFlattenedMapping(unittest.TestCase):
             {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
             (('a', 1), ('b', 2)))
 
+    def test_mapping_kwargs_does_not_accept_undeclared_keys(self):
+        calls = []
+
+        def command(name, **attributes):
+            calls.append((name, attributes))
+            return name, attributes
+
+        data = {'name': 'widget', 'color': 'blue'}
+        with self.assertRaises(appeal.DataError) as caught:
+            appeal.read_mapping(command, data)
+        self.assertEqual(str(caught.exception), "unrecognized key 'color'")
+        self.assertEqual(calls, [])
+        self.assertEqual(appeal.read_mapping(command, data, strict=False),
+                         ('widget', {}))
+
+        app = appeal.Appeal()
+        app.option('color', '--color', annotation=str)(command)
+        for strict in (True, False):
+            self.assertEqual(app.read_mapping(command, data, strict=strict),
+                             ('widget', {'color': 'blue'}))
+        with self.assertRaises(appeal.DataError):
+            app.read_mapping(command, dict(data, typo='ignored'))
+        self.assertEqual(app.read_mapping(command, dict(data, typo='ignored'),
+                                          strict=False),
+                         ('widget', {'color': 'blue'}))
+
     def test_path_conversion_resolves_path_classes_once(self):
         import pathlib
         from unittest.mock import patch

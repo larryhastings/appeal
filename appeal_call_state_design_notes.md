@@ -1021,3 +1021,13 @@ path and one reader per multi-row operation with independent row defaults. Full
 suite (including 34 reader tests) and all 18 call-state specification tests pass.
 The broader review and migration inventory remain open; this closes the small
 cleanup batch, not the entire project review.
+
+## Mapping input does not implicitly feed arbitrary **kwargs
+
+Larry agreed to retain the existing policy: **kwargs alone does not declare
+accepted mapping fields. Unknown keys raise in strict mode and are ignored in
+lenient mode. Explicitly declared options can still deliver values through
+**kwargs. No demonstrated use case justified weakening unknown-key checks merely
+because Invocation can store extra keywords. Documented the policy and added a
+regression covering strict rejection before execution, lenient omission, and
+explicit option delivery with either strictness setting. No behavior change.
