@@ -20,11 +20,29 @@ This is not the general delta-review report.
   is complete: _run_node is now _scan_node, with comments explaining the scan
   sequence. It retains ran_a_command and no return value.
 - Still open: the broader config/argv guided review.
+- Input-reader cleanup batch and CSV data-loss fixes are implemented; the
+  explicit **kwargs policy is documented/tested, and unlisted CSV headings
+  again retain their names. These are completed items, not pending proposals.
 - Migration audit: execution/CLI documentation batch completed below; the full
   0.6.4 public API inventory remains open, especially constructor/decorator
   controls, readers, presentation APIs, and remaining converter details.
 - No new production behavior was approved or changed by the documentation
   batch. Future possible lost features or unsettled semantics need discussion.
+
+### Outstanding work after the reader batch
+
+1. Continue the config/argv readability and redundant-work review beyond the
+   completed traversal and reader batches. This is an open review scope, not
+   a list of already-confirmed defects awaiting implementation.
+2. Finish the 0.6.4 public-API migration inventory: constructor/decorator controls,
+   remaining reader differences, presentation APIs, and converter details.
+   Batch straightforward documentation; discuss substantive behavior choices.
+Short-option equals syntax is settled: preserve the literal equals sign and
+document the intentional break from 0.6.4. It is not an outstanding proposal.
+
+E01–E09 and the approved recursive Option work are closed. Historical calibration
+questions about pending work and config child construction were resolved by the
+Invocation and consumed-queue changes; they are not additional outstanding tasks.
 
 ## Agreed semantics
 
@@ -1042,3 +1060,11 @@ for mixed renamed/unchanged headings, unknown keys in both modes, and collisions
 between renamed and unchanged headings. Updated the old exhaustive-map test to
 check an actual unknown row key. None still selects positional reading; the
 existing v1 behavior of an empty dict selecting name-based reading is unchanged.
+
+## Short-option equals signs are literal, deliberately
+
+Larry confirmed that -n=3 means -n followed by the value =3, not 3. Treating
+the equals sign as optional separator syntax would guess at user intent.
+Kept the parser unchanged, documented the rule in syntax and migration sections,
+and added tests for literal attached values (including bundles and a lone equals
+sign), separate-value equivalence, integer rejection, and long-option separators.

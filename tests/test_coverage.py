@@ -2913,6 +2913,10 @@ def test_parse_short_options_directly():
     assert carve('-a') == [('a', None)]
     assert carve('-abc') == [('a', None), ('b', None), ('c', None)]
     assert carve('-abxzzz') == [('a', None), ('b', None), ('x', 'zzz')]
+    # An equals sign is part of a short option's attached value, not syntax.
+    assert carve('-x=3') == [('x', '=3')]
+    assert carve('-abx=3') == [('a', None), ('b', None), ('x', '=3')]
+    assert carve('-x=') == [('x', '=')]
     assert carve('-abx') == [('a', None), ('b', None), ('x', None)]
     assert carve('-abz') == [('a', None), ('b', None), ('z', None)]
     try:

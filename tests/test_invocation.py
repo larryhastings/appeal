@@ -24,6 +24,24 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_short_option_equals_is_literal_input(self):
+        app = appeal.Appeal(default_mappings=None)
+
+        @app.command()
+        def text(*, value: str = ''):
+            return value
+
+        @app.command()
+        def number(*, value: int = 0):
+            return value
+
+        for words in (['-v=3'], ['-v', '=3']):
+            self.assertEqual(app.process(['text'] + words).result, '=3')
+            with self.assertRaises(appeal.UsageError):
+                app.process(['number'] + words)
+        for words in (['-v3'], ['-v', '3'], ['--value=3']):
+            self.assertEqual(app.process(['number'] + words).result, 3)
+
     def test_sequence_layout_is_lazy_and_reused_across_rows(self):
         from appeal.load import read_iterable
 

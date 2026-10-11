@@ -1252,6 +1252,10 @@ argparse.
   bundling*.)
 * An option's value may be **attached** or **separate**: `-j4`, `-j 4`,
   `--jobs=4`, and `--jobs 4` all pass `4` to `--jobs`.
+  Short options take the rest of their token literally: `-j=4` supplies
+  `=4`, exactly like `-j =4`, not `-j 4`. Only long options use `=` as a
+  separator. Appeal does not guess whether a leading equals sign was intended
+  as part of the value.
 * `--` **ends option processing**: everything after it is a positional
   argument, even if it starts with a dash.
 
@@ -1579,6 +1583,11 @@ settles the remaining decisions.
   `app.map_version_options('-v', '--version')`. Avoid assigning `-v` to another
   option. The callback order matters: a later request for version mappings
   replaces the earlier spellings.
+* **Short options preserve an attached equals sign.** Unlike 0.6.4's default
+  behavior, `-n=3` passes the literal value `=3`, not `3`. This is deliberate:
+  short options consume the rest of their token without guessing whether `=`
+  was meant as a separator. Write `-n3` or `-n 3` to supply `3`;
+  `--number=3` still uses the long-option separator.
 * **Custom converters render through `__call__`, not `render()`.** If you
   wrote your own `Option`/`MultiOption` subclass, rename its `render()`
   method to `__call__()`.
