@@ -516,6 +516,27 @@ class TestValidatedInput(unittest.TestCase):
         self.assertEqual(clamp.validate(4), 3)
         self.assertEqual(appeal.validate_range(3)('0'), 0)
 
+    def test_range_validator_rejects_nan(self):
+        for clamp in (False, True):
+            with self.subTest(clamp=clamp):
+                validator = appeal.validate_range(0.0, 1.0, clamp=clamp)
+                with self.assertRaisesRegex(ValueError, 'must be in range'):
+                    validator('nan')
+                with self.assertRaisesRegex(ValueError, 'must be in range'):
+                    validator.validate(float('nan'))
+
+                def command(value: validator):
+                    self.fail('NaN must be rejected before calling the command')
+
+                with self.assertRaises(appeal.DataError):
+                    appeal.read_mapping(command, {'value': float('nan')})
+                with self.assertRaises(appeal.DataError):
+                    appeal.read_iterable(command, [['nan']])
+                app = appeal.Appeal(name='probe', default_mappings=None)
+                app.command()(command)
+                with self.assertRaises(appeal.UsageError):
+                    app.process(['command', 'nan'])
+
     def test_range_validator_typed_and_text_sources(self):
         for clamp in (False, True):
             validator = appeal.validate_range(1, 3, clamp=clamp)

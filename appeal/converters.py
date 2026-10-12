@@ -342,15 +342,15 @@ class _RangeValidator(Validator):
         self.clamp = clamp
 
     def validate(self, value):
-        if value < self.start:
-            if self.clamp:
+        if self.start <= value <= self.stop:
+            return value
+        if self.clamp:
+            if value < self.start:
                 return self.start
-            raise ValueError(f"must be in range {self.start}..{self.stop}")
-        if value > self.stop:
-            if self.clamp:
+            if value > self.stop:
                 return self.stop
-            raise ValueError(f"must be in range {self.start}..{self.stop}")
-        return value
+        # Unordered values such as NaN cannot be clamped to a nearest bound.
+        raise ValueError(f"must be in range {self.start}..{self.stop}")
 
 
 def validate_range(start, stop=None, *, type=None, clamp=False):
@@ -359,6 +359,7 @@ def validate_range(start, stop=None, *, type=None, clamp=False):
     one argument, the range runs between zero and that bound, inclusive.
     clamp=True pins
     out-of-range values to the nearest bound instead of erroring.
+    NaN is rejected even when clamping is enabled.
     """
     if stop is None:
         start, stop = start.__class__(0), start
