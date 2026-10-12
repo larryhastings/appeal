@@ -1091,3 +1091,17 @@ The four sorting/append-missing settings were stored but unused in 0.6.4; their
 removal does not remove working behavior. Corrected draft claims that existing
 readers, argument/parameter, app_class, and option annotation/default controls
 were new APIs. No production changes. The full migration inventory remains open.
+
+## Single negative bound in validate_range
+
+Larry approved restoring the 0.6.4 bound ordering for validate_range(-10):
+the inclusive interval is -10..0, not the reversed 0..-10. Only single-bound
+calls reorder the generated endpoints; explicit two-bound calls are unchanged.
+Added integer and float regressions for endpoints, interior values, rejection,
+and clamping through both text conversion and typed mapping input. Updated the
+converter docstring to describe the single-bound shorthand accurately.
+
+Confirmed the endpoint decision against the 0.6.4 README: both bounds are
+inclusive so clamping can return either endpoint as a valid value, particularly
+for floats. Larry approved retaining that behavior. Added the rationale to the
+draft and an explicit positive-bound regression: validate_range(5) includes 5.

@@ -1465,6 +1465,11 @@ Annotate a parameter with one of these to shape its conversion.
 * `appeal.validate(*values, type=None)` — restrict to a set of legal values.
 * `appeal.validate_range(start, stop=None, *, type=None, clamp=False)` —
   restrict a number to a range (`clamp=True` clamps instead of erroring).
+  Bounds are inclusive. With one bound, the range is between zero and that
+  bound: `validate_range(-10)` accepts values from -10 through 0.
+  Likewise, `validate_range(5)` accepts 0 through 5, unlike Python's `range(5)`.
+  Including both endpoints lets clamping return either bound as a valid value,
+  including for floating-point ranges. This preserves the 0.6.4 behavior.
   Both validation factories return callable `Validator` instances.
 * `appeal.split(*separators, strip=False)` — split one word into several
   values on the given separators.

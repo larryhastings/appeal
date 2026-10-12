@@ -277,11 +277,14 @@ class _RangeValidator(Validator):
 def validate_range(start, stop=None, *, type=None, clamp=False):
     """
     Creates a converter that checks start <= value <= stop.  With
-    one argument, the range is 0..start.  clamp=True pins
+    one argument, the range runs between zero and that bound, inclusive.
+    clamp=True pins
     out-of-range values to the nearest bound instead of erroring.
     """
     if stop is None:
         start, stop = start.__class__(0), start
+        if start > stop:
+            start, stop = stop, start
     if type is None:
         type = start.__class__
 

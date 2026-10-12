@@ -777,6 +777,47 @@ class TestFlattenedMapping(unittest.TestCase):
             {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
             (('a', 1), ('b', 2)))
 
+    def test_validate_range_single_positive_bound_is_inclusive(self):
+        for clamp in (False, True):
+            converter = appeal.validate_range(5, clamp=clamp)
+            for value in (0, 3, 5):
+                self.assertEqual(converter(str(value)), value)
+            for value, endpoint in ((-1, 0), (6, 5)):
+                if clamp:
+                    self.assertEqual(converter(str(value)), endpoint)
+                else:
+                    with self.assertRaises(ValueError):
+                        converter(str(value))
+
+    def test_validate_range_single_negative_bound(self):
+        for bound in (-10, -10.0):
+            for clamp in (False, True):
+                with self.subTest(bound=bound, clamp=clamp):
+                    converter = appeal.validate_range(bound, clamp=clamp)
+
+                    def command(value: converter):
+                        return value
+
+                    for value in (-10, -5, 0):
+                        self.assertEqual(converter(str(value)), value)
+                        self.assertEqual(appeal.read_mapping(command,
+                            {'value': value}), value)
+                    for value, expected in ((-11, -10), (1, 0)):
+                        if clamp:
+                            self.assertEqual(converter(str(value)), expected)
+                            self.assertEqual(appeal.read_mapping(command,
+                                {'value': value}), expected)
+                        else:
+                            with self.assertRaises(ValueError):
+                                converter(str(value))
+                            with self.assertRaises(appeal.DataError):
+                                appeal.read_mapping(command, {'value': value})
+
+        # Only the single-bound shorthand orders its bounds automatically.
+        with self.assertRaises(ValueError):
+            appeal.validate_range(0, -10)('-5')
+        self.assertEqual(appeal.validate_range(0, -10, clamp=True)('-5'), 0)
+
     def test_mapping_kwargs_does_not_accept_undeclared_keys(self):
         calls = []
 
