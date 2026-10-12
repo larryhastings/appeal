@@ -1068,3 +1068,13 @@ the equals sign as optional separator syntax would guess at user intent.
 Kept the parser unchanged, documented the rule in syntax and migration sections,
 and added tests for literal attached values (including bundles and a lone equals
 sign), separate-value equivalence, integer rejection, and long-option separators.
+
+## Removed callable binding decorators
+
+Larry approved documenting removal of bind_appeal() and bind_processor(), not
+restoring them without a concrete use case. In 0.6.4 these supplied the relevant
+framework object as the callable's first argument. An app can instead be captured
+from the enclosing scope; there is no direct replacement for receiving the active
+Processor during execution. The old class-command implementation used the latter
+internally, but current class commands do not need either decorator. Added both
+removals and migration guidance to the upgrade guide. Documentation only.

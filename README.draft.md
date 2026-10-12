@@ -1583,6 +1583,15 @@ settles the remaining decisions.
   `app.map_version_options('-v', '--version')`. Avoid assigning `-v` to another
   option. The callback order matters: a later request for version mappings
   replaces the earlier spellings.
+* **`bind_appeal()` and `bind_processor()` have been removed.** These decorators
+  supplied the Appeal object or the currently executing Processor as the first
+  argument of a callable, rather than reading that argument from the command
+  line. Remove the decorator and that extra parameter. If a command needs the
+  Appeal object, capture `app` from its enclosing scope instead. There is no
+  direct replacement for receiving the current Processor inside a command;
+  code using its state needs to be redesigned, not merely renamed. Class-based
+  commands no longer need these decorators internally; use `@app.app()` and
+  `@app.command()` as described under class-based programs.
 * **Short options preserve an attached equals sign.** Unlike 0.6.4's default
   behavior, `-n=3` passes the literal value `=3`, not `3`. This is deliberate:
   short options consume the rest of their token without guessing whether `=`
