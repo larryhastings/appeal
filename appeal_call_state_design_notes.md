@@ -1105,3 +1105,34 @@ Confirmed the endpoint decision against the 0.6.4 README: both bounds are
 inclusive so clamping can return either endpoint as a valid value, particularly
 for floats. Larry approved retaining that behavior. Added the rationale to the
 draft and an explicit positive-bound regression: validate_range(5) includes 5.
+
+## Restore the authoritative toy_multisplit snippet
+
+Larry rejected the proposed replacement splitting algorithm. Restored big's
+start/end snippet markers and the required license snippet, copying both blocks
+verbatim from the sibling checkout's big/text.py. split delegates to the vendored
+toy_multisplit; separator recognition and ordering remain the snippet's job.
+Kept Appeal's existing handling of adjacent separators and boundary stripping
+outside the snippet. Both closures are literally named split, and the choice
+between whitespace and explicit separators happens once in the factory.
+Updated the internal test import to the snippet's actual toy_multisplit name;
+no compatibility alias for the old private spelling. Added delegation, whitespace,
+empty-input, boundary, and closure-name tests. Compared 16,380 generated inputs
+against the previous implementation and verified both snippet blocks match big
+exactly. No big.text runtime import or independent replacement splitter.
+
+## Refresh borrowed code with big.snip
+
+Larry requires borrowed big code to stay refreshable with python3 -m big.snip,
+not manual extraction. Kept snippets in their existing modules. In big.itertools,
+split out the complete iterator-context implementation as 'big iterator context';
+the old 'big iterator context and filter' region now requires it, so extraction
+by the old name still includes both. Added a dependency-extraction regression in
+big. No iterator algorithm changes in big.
+
+Replaced Appeal's trimmed iterator helpers and informal markers with the full
+snippet and license using big.snip apply, then ran big.snip sync on both Appeal
+destinations. Both report unchanged on repeated sync; check also succeeds.
+The complete IteratorContext restores length/countdown/repr from upstream rather
+than maintaining a locally trimmed fork. Added exact refresh and read-only check
+commands to README.draft.md. Preserve unrelated big working-tree changes.

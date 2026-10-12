@@ -777,6 +777,28 @@ class TestFlattenedMapping(unittest.TestCase):
             {'host': 'a', 'port': 1}, {'host': 'b', 'port': 2}]}),
             (('a', 1), ('b', 2)))
 
+    def test_split_uses_vendored_multisplit(self):
+        from unittest.mock import patch
+        from appeal import converters
+
+        for strip in (False, True):
+            converter = appeal.split(':', '::', ',', strip=strip)
+            self.assertEqual(converter.__name__, 'split')
+            self.assertTrue(converter.recipe)
+            with patch.object(converters, 'toy_multisplit',
+                              wraps=converters.toy_multisplit) as splitter:
+                self.assertEqual(converter('::a,,b:'),
+                                 ['a', 'b'] if strip else ['', 'a', 'b', ''])
+                splitter.assert_called_once_with('::a,,b:', (':', '::', ','))
+            self.assertEqual(converter(''), [] if strip else [''])
+            self.assertEqual(converter('::,:'), [] if strip else ['', ''])
+            whitespace = appeal.split(strip=strip)
+            self.assertEqual(whitespace.__name__, 'split')
+            self.assertTrue(whitespace.recipe)
+            with patch.object(converters, 'toy_multisplit',
+                              side_effect=AssertionError('whitespace uses str.split')):
+                self.assertEqual(whitespace('  a\tb\n'), ['a', 'b'])
+
     def test_validate_range_single_positive_bound_is_inclusive(self):
         for clamp in (False, True):
             converter = appeal.validate_range(5, clamp=clamp)

@@ -2644,14 +2644,14 @@ def test_converter_body_errors():
 
 
 def test_toy_multisplit_and_bytes_iter():
-    # _toy_multisplit is snipped into the appeal core (stdlib-only, so
+    # toy_multisplit is snipped into the appeal core (stdlib-only, so
     # the core imports nothing from big); _iterate_over_bytes still
     # rides in for the render side
-    from appeal.converters import _toy_multisplit
+    from appeal.converters import toy_multisplit
     from appeal.presentation import _iterate_over_bytes
     assert list(_iterate_over_bytes('ab')) == ['a', 'b']
-    assert _toy_multisplit('a,b', ',') == [('a', ','), ('b', '')]
-    assert _toy_multisplit(b'a,b', [b',']) == [(b'a', b','), (b'b', b'')]
+    assert toy_multisplit('a,b', ',') == [('a', ','), ('b', '')]
+    assert toy_multisplit(b'a,b', [b',']) == [(b'a', b','), (b'b', b'')]
 
 
 def test_expand_tabs_pins():

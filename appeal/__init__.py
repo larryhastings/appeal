@@ -200,11 +200,36 @@ def did_you_mean(word, candidates, role):
     return f" (did you mean {matches[0]} or {matches[1]}?)"
 
 
-# --8<-- snipped from big.itertools (Larry's):
-# IteratorContext and iterator_context (trimmed to what the dispatcher
-# uses: the class's length/countdown/__repr__ are dropped).  Appeal's
-# runtime never imports big (the success path pays nothing for it), so
-# they live here.  Edit them in big, re-snip here.
+# --8<-- start big license --8<--
+_big_license = """
+big
+Copyright 2022-2026 Larry Hastings
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+# --8<-- end big license --8<--
+
+# --8<-- start big iterator context --8<--
+# --8<-- requires big license --8<--
+
+
 class IteratorContext:
     "Context object yielded by big.iterator_context."
 
@@ -222,6 +247,34 @@ class IteratorContext:
         self.current = current
         if not is_last:
             self.next = next
+
+    @property
+    def length(self):
+        if self._length is None:
+            try:
+                self._length = len(self._iterator)
+            except TypeError:
+                # "undefined" means the same thing for every ctx
+                # attribute: it's absent, and hasattr() probes work
+                raise AttributeError('length') from None
+        return self._length
+
+    @property
+    def countdown(self):
+        if self._length is None:
+            try:
+                self._length = len(self._iterator)
+            except TypeError:
+                raise AttributeError('countdown') from None
+        return self.start + self._length - (1 + self.index - self.start)
+
+    def __repr__(self):
+        fields = []
+        for name in ('previous', 'current', 'next'):
+            if hasattr(self, name):
+                fields.append(f"{name}={getattr(self, name)!r}")
+        s = ", ".join(fields)
+        return f'IteratorContext(iterator={self._iterator!r}, start={self.start!r}, index={self.index!r}, is_first={self.is_first!r}, is_last={self.is_last!r}, {s})'
 
 
 def iterator_context(iterator, start=0):
@@ -309,7 +362,9 @@ def iterator_context(iterator, start=0):
     if next is not sentinel:
         ctx = IteratorContext(iterator, start, index, is_first, True, current, next, sentinel)
         yield (ctx, next)
-# --8<-- end of the big.itertools snippet
+
+
+# --8<-- end big iterator context --8<--
 
 
 class AppealError(Exception):

@@ -1539,6 +1539,26 @@ All descend from `appeal.AppealError`.
 `AppealDataError`, `AppealCommandError`--exists for precise `except` clauses;
 the four names above are the ones you reach for.)
 
+## Maintaining borrowed big snippets
+
+Borrowed code stays inside named `big.snip` regions, including required license
+regions. Do not edit those copies or remove their markers; change the source in
+big and refresh them. With the checkouts in sibling directories, run from the
+Appeal checkout:
+
+```sh
+python3 -m big.snip sync ../big/big/text.py appeal/converters.py
+python3 -m big.snip sync ../big/big/itertools.py appeal/__init__.py
+```
+
+These commands preserve code outside the snippet regions. To check without
+changing files:
+
+```sh
+python3 -m big.snip check ../big/big/text.py appeal/converters.py "big toy_multisplit"
+python3 -m big.snip check ../big/big/itertools.py appeal/__init__.py "big iterator context"
+```
+
 ## Upgrading from 0.6.4
 
 Appeal 1.0 is a rewrite and does not promise full compatibility with 0.6.4.

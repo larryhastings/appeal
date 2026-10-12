@@ -83,26 +83,81 @@ def is_option(annotation):
     return isinstance(annotation, type) and issubclass(annotation, Option)
 
 
+# --8<-- start big license --8<--
+_big_license = """
+big
+Copyright 2022-2026 Larry Hastings
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+# --8<-- end big license --8<--
+
+# --8<-- start big toy_multisplit --8<--
+# --8<-- requires big license --8<--
+
 def _toy_multisplit_as_pairs(segments, empty):
     # segments alternates non-separator and separator strings,
     # always starting and ending with a (possibly empty)
-    # non-separator string.  pair each non-separator string with its
-    # subsequent separator--appending the always-empty trailing
-    # separator--to make the keep=True 2-tuple form.
+    # non-separator string.  pair each non-separator string
+    # with its subsequent separator--appending the always-empty
+    # trailing separator--to make the keep=True 2-tuple form.
     segments.append(empty)
     return list(zip(segments[::2], segments[1::2]))
 
 
-def _toy_multisplit(s, separators):
+def toy_multisplit(s, separators):
     """
-    A stdlib-only copy of big.text.toy_multisplit (snipped in so
-    the core imports nothing from big--big.text alone costs
-    ~14ms to import).  All separators split in one pass, longest
-    match wins; returns (text, separator) pairs, keep=True form.
+    A toy version of multisplit.
+
+    s should be str or bytes.  separators should be a list or
+    tuple of str (or bytes, matching s); if separators is itself
+    a single str or bytes, every character (or byte) in it is a
+    separator.  separators must be non-empty and must not contain
+    the empty string.
+
+    Returns a list of 2-tuples of
+
+        (string, separator)
+
+    where string is a (possibly empty) substring of s containing
+    no separators, and separator is the separator that followed
+    it.  The final 2-tuple's separator is always the empty string.
+    Splitting is greedy: at each position, the longest matching
+    separator wins.  The result is identical to
+
+        list(multisplit(s, separators, keep=True, separate=True))
+
+    Why use this instead of multisplit?  It has no startup time.
+    It's also available as a snippet.
     """
     if not isinstance(separators, (list, tuple)):
-        separators = [separators[i:i + 1] for i in range(len(separators))]
-    empty = b'' if isinstance(s, bytes) else ''
+        separators = [separators[i:i+1] for i in range(len(separators))]
+    # assert separators
+    if isinstance(s, bytes):
+        empty = b''
+    else:
+        empty = ''
+    # assert empty not in separators
+
+    # special-cased only one separator,
+    # for PEDAL TO THE MEDAL HYPER-SPEED
     if len(separators) == 1:
         segments = []
         sep = separators[0]
@@ -115,18 +170,43 @@ def _toy_multisplit(s, separators):
                 break
             segments.append(s[:index])
             segments.append(sep)
-            s = s[index + length:]
+            index2 = index + length
+            s = s[index2:]
         if s is not None:
             segments.append(s)
         return _toy_multisplit_as_pairs(segments, empty)
 
-    longest_separator = max(len(sep) for sep in separators)
+    # separators_by_length is a list of tuples:
+    #    (length, bucket_of_separators_of_that_length)
+    #
+    # we add a bucket for every length, including 0.
+    # (makes the algorithm easier.)
+    longest_separator = max([len(sep) for sep in separators])
     separators_by_length = []
     for i in range(longest_separator, -1, -1):
         separators_by_length.append((i, set()))
+
+    # store each separator in the correct bucket,
+    # for separators of that length.
     for sep in separators:
         separators_by_length[longest_separator - len(sep)][1].add(sep)
-    separators_by_length = [t for t in separators_by_length if t[1]]
+
+    # strip out empty buckets.
+    # there may not be any separators in every length bucket.
+    # for example, if your separators are
+    #     ['X', 'Y', 'ABC', 'XYZ', ]
+    # then you don't have any separators of length 2.
+    # (also, we should never have any separators of length 0).
+    s2 = [t for t in separators_by_length if t[1]]
+    separators_by_length = s2
+
+    # confirm: we shouldn't have any separators of length 0.
+    # separators_by_length is sorted, with buckets containing
+    # longer separators appearing earlier.  so the bucket with
+    # the shortest separators is last.  the length of those
+    # separators should be > 0.
+
+    # assert separators_by_length[-1][0]
 
     segments = []
     word = []
@@ -138,21 +218,27 @@ def _toy_multisplit(s, separators):
         segments.append(empty.join(word))
         word.clear()
 
+    longest_separator_length = separators_by_length[0][0]
     while s:
         substring = s
         for length, separators_set in separators_by_length:
             substring = substring[:length]
+            # print(f"substring={substring!r} separators_set={separators_set!r}")
             if substring in separators_set:
                 flush_word()
                 segments.append(substring)
                 s = s[length:]
                 break
         else:
+            # slice on a bytes object gives you back a bytes object.
+            # s[0] on a bytes object gives you back an int.
             word.append(s[:1])
             s = s[1:]
     flush_word()
+
     return _toy_multisplit_as_pairs(segments, empty)
 
+# --8<-- end big toy_multisplit --8<--
 
 def split(*separators, strip=False):
     """
@@ -168,32 +254,25 @@ def split(*separators, strip=False):
                 f"split() separators must be nonempty strings, "
                 f"not {_r(separator)}")
 
-    def split_converter(value):
-        if not separators:
-            # whitespace, like str.split().  (v1 0.6.4 crashes
-            # here--multisplit rejects an empty separator tuple--
-            # so its docstring's promise is the spec.)
+    if not separators:
+        def split(value):
             return value.split()
-        # toy_multisplit returns (text, separator) pairs (big
-        # 0.14's keep=True form), with empty texts between
-        # adjacent separators.  keep the texts; drop the interior
-        # empties (adjacent separators count as one); and with
-        # strip, drop the boundary empties too (leading and
-        # trailing separators).
-        texts = [text for text, _ in
-                 _toy_multisplit(value, list(separators))]
-        last = len(texts) - 1
-        values = [text for i, text in enumerate(texts)
-                  if text or i == 0 or i == last]
-        if strip:
-            if values and not values[0]:
-                del values[0]
-            if values and not values[-1]:
-                del values[-1]
-        return values
-    split_converter.__name__ = 'split'
-    split_converter.recipe = True
-    return split_converter
+    else:
+        def split(value):
+            # The snippet retains every separator. Collapse adjacent ones,
+            # preserving empty boundary fields unless strip was requested.
+            texts = [text for text, _ in toy_multisplit(value, separators)]
+            last = len(texts) - 1
+            values = [text for i, text in enumerate(texts)
+                      if text or i == 0 or i == last]
+            if strip:
+                if values and not values[0]:
+                    del values[0]
+                if values and not values[-1]:
+                    values.pop()
+            return values
+    split.recipe = True
+    return split
 
 
 class Validator:
