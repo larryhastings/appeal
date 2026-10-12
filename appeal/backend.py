@@ -800,20 +800,14 @@ class Converter:
     """
     Parser frame for a generated command or converter. Its Invocation owns
     the prospective Python call; this frame owns scanning progress and work.
-    There is a 1:1 mapping
-    between a user callable and its Converter subclass, so the callable is a
-    class attribute `converter`, wired ONCE by fixup_converters at
-    @command time (never at parse time).  It's reached via type(self).
-    converter -- a bare function on a class binds as a method, so never
-    self.converter.  A subclass adds register(self, processor), which pushes
+    Each generated subclass holds its Plan; Invocation uses that Plan to
+    call the user's callable. A subclass adds register(self, processor), which pushes
     its work via processor.prepend([...]) using the self.X factories.
     register is called by the Argument that enters this converter -- never by
     a PreOption (conjuring builds the object but defers its work).
     """
     trailing = 0                        # count of this converter's own
                                         # trailing operands (build sets it)
-    converter = None                    # the user's callable, wired by
-                                        # fixup_converters at @command time
     _window = False                     # set on an instance built as one element
                                         # of a *args window; a starved required
                                         # operand of a window is "left over", not
@@ -835,21 +829,6 @@ class Converter:
     _conjured_for = None                # (parent converter class, slot name) on an
                                         # instance conjured for a positional slot:
                                         # the slot lends its name to the message
-
-    @classmethod
-    def fixup_converters(cls, converter):
-        """
-        Wire the callable onto the class, and wire every child converter it
-        reaches (via the generated _fixup_children, guarded so a shared child
-        wires once).  Called from @command; the 1:1 mapping makes the class the
-        callable's home.
-        """
-        cls.converter = converter
-        cls._fixup_children(converter)
-
-    @classmethod
-    def _fixup_children(cls, converter):
-        "Wire this converter's child converters (generated override; base no-op)."
 
     def __init__(self):
         self.invocation = Invocation(type(self).plan)
@@ -1482,38 +1461,19 @@ def converter_classes(plans):
     return found
 
 
-def child_converters(plan):
-    """
-    The distinct child converters this converter references (group operands
-    and group options), as callable -> a representative parameter name.  Feeds
-    fixup_converters: one wire-up per child, its callable read off `annotations`.
-    """
-    children = {}
-    for slot in plan.slots:
-        if not isinstance(slot.child, frontend.Terminal):
-            children.setdefault(slot.child.key, slot.name)
-    for option in plan.options:
-        if option.child is not None:
-            children.setdefault(option.child.key, option.name)
-    return children
-
-
 # ====================================================================
 #  in-memory build -- one live Converter subclass per converter
 # ====================================================================
 def build_converters(plans):
     """
-    The compiled Converter subclasses, in memory, as a map callable -> class.
-    One class per converter; group operands/options reference their child
-    class.  Callables are wired by fixup_converters, exactly as @command does
-    for a generated module.
+    The compiled Converter subclasses, keyed by Plan.key.
+    Each class holds its Plan; group operands/options reference their child
+    class.
     """
     value_converters = converter_classes(plans)
     classes = {}
     for key, plan in value_converters.items():
         classes[key] = build_class(plan, classes)
-    for plan in plans:                          # wire each command's reachable tree
-        classes[plan.key].fixup_converters(plan.callable)
     return classes
 
 
@@ -1535,7 +1495,7 @@ def converter_for(plan):
 
 
 def build_class(plan, classes):
-    "One Converter subclass; group refs and fixup resolve through `classes`."
+    "One Converter subclass; child class references resolve through `classes`."
     # what each option's strings bind to: the rule says (its
     # engine_converter), except a GroupOption, which binds to its
     # child's Converter class--resolved through `classes`
@@ -1623,25 +1583,8 @@ def build_class(plan, classes):
 
         processor.prepend(items)
 
-    children = child_converters(plan)
-
-    def fixup_children(cls, converter):
-        # a child's callable IS its converter key: a plain callable, or
-        # (tuple/list, shape) for a builtin iterable group.  (Reading it off
-        # converter.__annotations__ crashed on a tuple[...] group -- tuple has
-        # none -- and wouldn't honor build's Annotated dereferencing anyway.)
-        for child_key in children:
-            child_cls = classes[child_key]
-            if not child_cls.converter:
-                child_conv = (child_key[0] if isinstance(child_key, tuple)
-                              else child_key)
-                child_cls.fixup_converters(child_conv)
-
     dct = {'register': register, 'trailing': n_trailing(plan),
-           '__module__': __name__}
-    if children:                                # else the base no-op suffices
-        dct['_fixup_children'] = classmethod(fixup_children)
-    dct['plan'] = plan          # the class knows its plan: counts, shape
+           '__module__': __name__, 'plan': plan}
     return type(f'Converter_{plan.name}', (Converter,), dct)
 
 

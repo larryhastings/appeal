@@ -126,23 +126,25 @@ and finish with one consolidated migration-documentation batch.
     no optimization or alternate fast path added. Temporary baseline worktree
     removed after comparison.
 
-6. Q07 — Organize option finalization and reuse its indexes. Design proposal.
-    Location: frontend.py, Plan.finalize_options (about 142 lines).
-    Separate policy application, spelling/grammar conflict checks, short-letter
-    assignment and sibling-option recognition. Reuse the spelling-to-owner index
-    instead of searching all option pairs for every sibling key; calculate each
-    rule's table entry once where currently called twice in one comprehension.
-    Preserve first-declared precedence and positional-window rules. Batch the
-    associated small redundant-work fixes rather than proposing them separately.
+6. Q07 — Option-finalization refactoring CANCELLED by Larry.
+    Larry rejected scoped options: within one command/subcommand an option
+    spelling must identify exactly one parameter, not select its destination
+    by operand position. Do not polish or preserve that rejected behavior.
+    Removal remains outstanding, separate from this cancelled cleanup.
+    Finish the remaining finite queue, then independently audit behavior and
+    approval evidence against a frozen revision. The resulting tree is a
+    prototype, not a release-ready or design-verified implementation. Tests and
+    comments claiming rulings are not evidence of Larry's approval.
 
-7. Q03 — Remove the obsolete callable-wiring pass. Strong removal candidate.
-    Location: backend.py, Converter.fixup_converters/_fixup_children,
-    child_converters, build_converters, and build_class.fixup_children.
-    Generated classes already carry Plans; Invocation calls the Plan. The separate
-    class.converter callable field appears to be read only by its own recursive
-    wiring guard. Verify consumers, remove this self-maintaining duplicate state
-    and its generated hook, and retain Terminal/ArgumentInstruction converter
-    fields (different meanings, still live). Test nested and class-based calls.
+7. Q03 — Remove the obsolete callable-wiring pass. CLOSED October 12.
+    Removed Converter.converter, fixup_converters/_fixup_children,
+    child_converters, the generated child-wiring hook, and build_converters'
+    second walk. The only reader of the copied callable was its own wiring
+    guard. Generated classes retain their Plans; Invocation calls through the
+    Plan. Terminal/ArgumentInstruction and binding converter fields remain live
+    and unchanged. Updated the tour and added a regression test covering nested
+    function/class converters, repeated calls, and the absence of duplicate
+    callable state. Full suite passes, including 99 Invocation tests.
 
 8. Q04 — Separate static registration analysis from per-call binding. Design proposal.
     Location: backend.py, build_class.register, handlers_of, Engine.prepend.

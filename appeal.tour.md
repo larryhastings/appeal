@@ -176,14 +176,13 @@ a fact, the fact is put on the Plan.
 first use and caching it on `plan.compiled`.  The class is small.  It
 has:
 
-* `converter`: the user's callable, wired on as a class attribute.
+* `plan`: the existing Plan, including the callable to invoke.
 * `register(self, engine)`: the method that lays down the Plan's
   **instructions** into an Engine (next section).
-* `args` and `kwargs` on each instance: where parsed operands and
-  options land.
-* `__call__`: finish every value in `args` and `kwargs`, then hand them
-  to the plan, whose `__call__` is the variety's calling convention.
-  This is the moment your function runs.
+* `invocation` on each instance: where parsed operands and options land.
+  Calling the Invocation resolves its arguments and calls through its Plan.
+  There is no separate callable-wiring pass or duplicate callable attribute
+  on the parser class.
 
 `backend.build_class` writes `register` from the Plan, in memory, once.  There
 is no generated source anymore; the class is built by ordinary Python

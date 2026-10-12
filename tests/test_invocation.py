@@ -24,6 +24,33 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_compiled_converters_call_through_their_plans(self):
+        class Point:
+            def __init__(self, x: int, y: int):
+                self.coordinates = x, y
+
+        def segment(start: Point, end: Point):
+            return start.coordinates, end.coordinates
+
+        app = appeal.Appeal(default_mappings=None)
+
+        @app.command()
+        def draw(line: segment):
+            return line
+
+        plan = app.command('draw').plan
+        classes = backend.build_converters([plan])
+        for compiled in classes.values():
+            self.assertFalse(hasattr(compiled, 'converter'))
+            self.assertFalse(hasattr(compiled, 'fixup_converters'))
+            self.assertFalse(hasattr(compiled, '_fixup_children'))
+            self.assertIs(compiled().invocation.plan, compiled.plan)
+
+        self.assertEqual(app.process(['draw', '1', '2', '3', '4']).result,
+                         ((1, 2), (3, 4)))
+        self.assertEqual(app.process(['draw', '5', '6', '7', '8']).result,
+                         ((5, 6), (7, 8)))
+
     def test_plan_construction_context_sharing_and_child_declarations(self):
         def point(x: int, y: int):
             return x, y
