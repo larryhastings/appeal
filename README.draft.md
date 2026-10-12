@@ -1465,6 +1465,9 @@ Annotate a parameter with one of these to shape its conversion.
 * `appeal.validate(*values, type=None)` — restrict to a set of legal values.
 * `appeal.validate_range(start, stop=None, *, type=None, clamp=False)` —
   restrict a number to a range (`clamp=True` clamps instead of erroring).
+  Non-finite float inputs (NaN and positive or negative infinity) are always
+  rejected, even with clamping or infinite bounds. This also rejects numeric
+  text that overflows to infinity, such as `1e9999`.
   Bounds are inclusive. With one bound, the range is between zero and that
   bound: `validate_range(-10)` accepts values from -10 through 0.
   Likewise, `validate_range(5)` accepts 0 through 5, unlike Python's `range(5)`.
@@ -1538,6 +1541,16 @@ All descend from `appeal.AppealError`.
 (The full alias set--`AppealBaseException`, `AppealError`, `DataError`,
 `AppealDataError`, `AppealCommandError`--exists for precise `except` clauses;
 the four names above are the ones you reach for.)
+
+## Signature lifetime
+
+Finish setting a callable's annotations, defaults, `__wrapped__`, and any
+explicit `__signature__` before handing it to Appeal. Appeal caches successfully
+read signatures by callable identity for the lifetime of the process, retaining
+both the callable and its signature. Subsequent commands and Appeal instances
+reuse that signature; changing the callable's signature afterward is unsupported.
+Appeal's own registration decorators still supply per-command declarations:
+those are applied when constructing Plans, not written into the cached signature.
 
 ## Implementation modules
 

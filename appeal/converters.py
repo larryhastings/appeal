@@ -8,6 +8,7 @@
 # file, optional, accumulator, mapping).  Low-level -- depends only on the
 # exceptions.
 
+import math
 import sys
 from . import quoted, escaped, _r, ConfigurationError, DataError, UsageError
 
@@ -342,6 +343,8 @@ class RangeValidator(Validator):
         self.clamp = clamp
 
     def validate(self, value):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("must be finite")
         if self.start <= value <= self.stop:
             return value
         if self.clamp:
@@ -359,7 +362,8 @@ def validate_range(start, stop=None, *, type=None, clamp=False):
     one argument, the range runs between zero and that bound, inclusive.
     clamp=True pins
     out-of-range values to the nearest bound instead of erroring.
-    NaN is rejected even when clamping is enabled.
+    Non-finite floats (NaN and either infinity) are rejected even when
+    clamping is enabled or the bounds are infinite.
     """
     if stop is None:
         start, stop = start.__class__(0), start

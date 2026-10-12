@@ -228,7 +228,23 @@ def resolve(callable):
     raise Uninspectable                        # a builtin/uninspectable callable
 
 
+signature_cache = {}
+
+
 def signature(callable):
+    "Return the signature retained when Appeal first inspected this callable."
+    key = id(callable)
+    cached = signature_cache.get(key)
+    if cached is None:
+        result = read_signature(callable)
+        # Identity avoids user-defined hashing/equality (including unhashable
+        # callable objects). Retaining the callable prevents reuse of its id.
+        # Concurrent readers may compute twice, but share the installed result.
+        cached = signature_cache.setdefault(key, (callable, result))
+    return cached[1]
+
+
+def read_signature(callable):
     # exotic callables that publish their own signature (functools.partial,
     # C accelerators, decorators that set it): defer to real inspect -- rare,
     # and it's already paid for if we're here.

@@ -48,6 +48,12 @@ construction before its runtime consumers, settle reader and converter behavior,
 and finish with one consolidated migration-documentation batch.
 
 1. Q01 — Range validation and NaN. CLOSED October 12.
+    Follow-up ruling: reject all non-finite float inputs, before range checking
+    or clamping, even with infinite bounds. Uses math.isfinite only for floats
+    (including subclasses), so large integers are not coerced to float.
+    Tests cover signed/case-varied NaN/inf/infinity, overflow text, typed inputs,
+    config, both readers and argv, with and without clamping; finite behavior
+    and arbitrarily large integer bounds remain unchanged.
     Range validation now requires start <= value <= stop for acceptance.
     Clamping still handles ordered out-of-range values, but rejects NaN rather
     than selecting an arbitrary bound. Regression tests cover direct conversion,
@@ -85,15 +91,17 @@ and finish with one consolidated migration-documentation batch.
     each run's interpreter baseline: import 3.031/3.191, grep 5.224/5.311,
     git 5.879/5.987. Small differences, no substantial end-to-end regression.
 
-4. Q02 — Stop inspecting a converter's signature repeatedly. Confirmed duplicate work.
-    Location: frontend.py, Plan.child_for, Build.plan, SignaturePlan.__init__,
-    plus the related option/variadic classification signature probes.
-    child_for computes a signature only to test inspectability; construction
-    then obtains it again. A command with two parameters annotated by the same
-    ordinary converter causes three signature queries for that converter (spied).
-    Carry the resolved result through build-local state, respecting bound methods,
-    explicit signatures, overlays, and uninspectable-callable fallback. Avoid a
-    process-wide cache of potentially mutable callable metadata.
+4. Q02 — Stop inspecting a converter's signature repeatedly. CLOSED October 12.
+    Larry explicitly chose a process-lifetime cache in frontend.signature,
+    superseding the proposed build-local lifetime: finish modifying signatures
+    before handing callables to Appeal. Successful reads are cached by identity,
+    retaining the callable to prevent id reuse; no hashing/equality assumptions,
+    no invalidation or Build plumbing. Concurrent misses share the installed
+    result via setdefault. Failed reads are not cached.
+    Tests verify one read per callable across commands/apps, bound versus unbound
+    methods (including wrappers), unhashable callable objects and explicit
+    signatures, classes and inspect fallback, first-read retention after mutation,
+    and independent registration declarations. README documents the lifetime rule.
 
 5. Q06 — Untangle SignaturePlan construction. Design proposal.
     Location: frontend.py, SignaturePlan.__init__ (about 306 lines).

@@ -24,6 +24,126 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_signature_is_read_once_across_plans_and_apps(self):
+        from unittest.mock import patch
+
+        def point(x: int, y: int):
+            return x, y
+
+        def line(start: point, end: point):
+            return start, end
+
+        with patch.object(frontend, 'read_signature',
+                          wraps=frontend.read_signature) as read:
+            for unused in range(2):
+                app = appeal.Appeal(default_mappings=None)
+                app.command()(line)
+                self.assertEqual(app.process(['line', '1', '2', '3', '4']).result,
+                                 ((1, 2), (3, 4)))
+            self.assertEqual(sum(call[0][0] is point for call in read.call_args_list), 1)
+            self.assertEqual(sum(call[0][0] is line for call in read.call_args_list), 1)
+
+    def test_signature_cache_covers_callable_instances_classes_and_fallbacks(self):
+        from functools import partial
+        from unittest.mock import patch
+
+        class Constructor:
+            def __init__(self, value: int):
+                self.value = value
+
+        class Callable:
+            def __call__(self, value: int):
+                return value
+
+        class Empty:
+            pass
+
+        def function(first, second):
+            return first, second
+
+        for callable, parameters in ((Constructor, ['value']),
+                                     (Callable(), ['value']), (Empty, []),
+                                     (partial(function, 1), ['second'])):
+            with self.subTest(callable=callable):
+                with patch.object(frontend, 'read_signature',
+                                  wraps=frontend.read_signature) as read:
+                    sig = frontend.signature(callable)
+                    self.assertIs(frontend.signature(callable), sig)
+                    self.assertEqual(list(sig.parameters), parameters)
+                    read.assert_called_once_with(callable)
+
+    def test_signature_cache_keeps_bound_and_unbound_calls_distinct(self):
+        from functools import wraps
+
+        class Receiver:
+            def method(self, value: int):
+                return value
+
+            @wraps(method)
+            def wrapped(self, *args, **kwargs):
+                return self.method(*args, **kwargs)
+
+        receiver = Receiver()
+        for unbound, bound in ((Receiver.method, receiver.method),
+                               (Receiver.wrapped, receiver.wrapped)):
+            with self.subTest(method=unbound):
+                whole = frontend.signature(unbound)
+                supplied = frontend.signature(bound)
+                self.assertEqual(list(whole.parameters), ['self', 'value'])
+                self.assertEqual(list(supplied.parameters), ['value'])
+                self.assertIs(frontend.signature(unbound), whole)
+                self.assertIs(frontend.signature(bound), supplied)
+                self.assertIs(supplied.parameters['value'].annotation, int)
+
+    def test_signature_cache_uses_callable_identity_not_equality(self):
+        import inspect
+
+        class Callable:
+            __hash__ = None
+
+            def __init__(self, name):
+                self.__signature__ = inspect.Signature([
+                    inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD)])
+
+            def __eq__(self, other):
+                raise AssertionError('Signature caching must not compare callables')
+
+            def __call__(self, value):
+                return value
+
+        first, second = Callable('first'), Callable('second')
+        for callable, name in ((first, 'first'), (second, 'second')):
+            sig = frontend.signature(callable)
+            self.assertEqual(list(sig.parameters), [name])
+            self.assertIs(frontend.signature(callable), sig)
+
+    def test_signature_cache_preserves_first_successful_read(self):
+        import inspect
+
+        def command(value: int = 3):
+            return value
+
+        sig = frontend.signature(command)
+        command.__annotations__ = {'value': str}
+        command.__defaults__ = ('changed',)
+        command.__signature__ = inspect.Signature()
+        self.assertIs(frontend.signature(command), sig)
+        self.assertIs(sig.parameters['value'].annotation, int)
+        self.assertEqual(sig.parameters['value'].default, 3)
+
+    def test_signature_cache_keeps_declarations_out_of_shared_signature(self):
+        def command(*, value: int = 3):
+            return value
+
+        for spelling in ('--first', '--second'):
+            app = appeal.Appeal(default_mappings=None)
+            app.option('value', spelling, annotation=str)(command)
+            app.command()(command)
+            self.assertEqual(app.process(['command', spelling, 'text']).result, 'text')
+        sig = frontend.signature(command)
+        self.assertIs(sig.parameters['value'].annotation, int)
+        self.assertEqual(sig.parameters['value'].default, 3)
+
     def test_core_modules_are_eager_and_implementation_names_stay_on_them(self):
         import subprocess
         # A fresh interpreter distinguishes eager imports from modules loaded

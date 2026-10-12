@@ -516,26 +516,59 @@ class TestValidatedInput(unittest.TestCase):
         self.assertEqual(clamp.validate(4), 3)
         self.assertEqual(appeal.validate_range(3)('0'), 0)
 
-    def test_range_validator_rejects_nan(self):
+    def test_range_validator_rejects_nonfinite_floats(self):
+        inputs = ('nan', '+NaN', '-NAN', 'inf', '+INF', '-inf',
+                  'Infinity', '+infinity', '-INFINITY', '  inf  ',
+                  '1e9999', '-1e9999')
+        for start, stop in ((0.0, 1.0), (float('-inf'), float('inf'))):
+            for clamp in (False, True):
+                validator = appeal.validate_range(start, stop, clamp=clamp)
+
+                def command(value: validator):
+                    self.fail('Non-finite input must not reach the command')
+
+                app = appeal.Appeal(name='probe', default_mappings=None)
+                app.command()(command)
+                for text in inputs:
+                    with self.subTest(bounds=(start, stop), clamp=clamp, text=text):
+                        value = float(text)
+                        with self.assertRaisesRegex(ValueError, 'must be finite'):
+                            validator(text)
+                        with self.assertRaisesRegex(ValueError, 'must be finite'):
+                            validator.validate(value)
+                        with self.assertRaises(appeal.DataError):
+                            appeal.read_mapping(command, {'value': value})
+                        with self.assertRaises(appeal.DataError):
+                            appeal.read_iterable(command, [[text]])
+                        with self.assertRaises(appeal.UsageError):
+                            app.process(['command', '--', text])
+                        app.config = {'command': {'value': value}}
+                        with self.assertRaises(appeal.DataError):
+                            app.process(['command'])
+
+    def test_range_validator_finite_check_preserves_other_numeric_inputs(self):
+        class Float(float):
+            pass
+
         for clamp in (False, True):
             with self.subTest(clamp=clamp):
                 validator = appeal.validate_range(0.0, 1.0, clamp=clamp)
-                with self.assertRaisesRegex(ValueError, 'must be in range'):
-                    validator('nan')
-                with self.assertRaisesRegex(ValueError, 'must be in range'):
-                    validator.validate(float('nan'))
-
-                def command(value: validator):
-                    self.fail('NaN must be rejected before calling the command')
-
-                with self.assertRaises(appeal.DataError):
-                    appeal.read_mapping(command, {'value': float('nan')})
-                with self.assertRaises(appeal.DataError):
-                    appeal.read_iterable(command, [['nan']])
-                app = appeal.Appeal(name='probe', default_mappings=None)
-                app.command()(command)
-                with self.assertRaises(appeal.UsageError):
-                    app.process(['command', 'nan'])
+                for value in (0.0, 0.5, 1.0, Float(0.5)):
+                    self.assertIs(validator.validate(value), value)
+                for value in (Float('nan'), Float('inf'), Float('-inf')):
+                    with self.assertRaisesRegex(ValueError, 'must be finite'):
+                        validator.validate(value)
+                for text, endpoint in (('-1.0', 0.0), ('2.0', 1.0)):
+                    if clamp:
+                        self.assertEqual(validator(text), endpoint)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'must be in range'):
+                            validator(text)
+                # Do not coerce arbitrary-sized integers to float for this check.
+                bound = 10 ** 1000
+                integer = appeal.validate_range(-bound, bound, clamp=clamp)
+                self.assertEqual(integer.validate(bound), bound)
+                self.assertEqual(integer.validate(-bound), -bound)
 
     def test_range_validator_typed_and_text_sources(self):
         for clamp in (False, True):
