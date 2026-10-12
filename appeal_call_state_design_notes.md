@@ -1078,3 +1078,16 @@ from the enclosing scope; there is no direct replacement for receiving the activ
 Processor during execution. The old class-command implementation used the latter
 internally, but current class commands do not need either decorator. Added both
 removals and migration guidance to the upgrade guide. Documentation only.
+
+## Help-setting migration documentation batch
+
+Larry requested documentation only, not restoration of old help controls.
+Documented fixed margin versus the former terminal-width cap, stylesheet
+argument_decoration versus the old format string, and no direct replacement for
+usage_indent_definitions. Checked big's Markdown defaults and runtime definition
+layout: the definition column is selected by _deflist_column, not a stylesheet
+indent entry. Stylesheets style terms but do not supply that old layout control.
+The four sorting/append-missing settings were stored but unused in 0.6.4; their
+removal does not remove working behavior. Corrected draft claims that existing
+readers, argument/parameter, app_class, and option annotation/default controls
+were new APIs. No production changes. The full migration inventory remains open.

@@ -1646,6 +1646,23 @@ settles the remaining decisions.
 * **Two decorator renames** (old names still work as aliases, so this is
   optional): `global_command` → `precommand`, `default_command` → `default`.
 
+### Help-formatting settings
+
+The old help-layout constructor settings are no longer accepted. Their replacements
+are not all exact equivalents:
+
+| 0.6.4 setting | V1 behavior or replacement |
+|---|---|
+| `usage_max_columns` | Use `margin=` for an explicit wrap width. Unlike the old terminal-width cap, an explicit margin fixes the width. With `None`, v1 uses the terminal width, or 79 columns for non-terminal output. |
+| `positional_argument_usage_format` | Use the stylesheet's `argument_decoration` entry. This uses stylesheet syntax, not the old format-string syntax. |
+| `usage_indent_definitions` | No direct setting. The Markdown renderer chooses the definition column based on term widths and available space. |
+| `usage_sort_options`, `usage_sort_arguments` | Remove these arguments. They were stored but unused in 0.6.4. V1 lists arguments and options in Plan order; it has no equivalent sorting switch. |
+| `usage_append_missing_options`, `usage_append_missing_arguments` | Remove these arguments. They were stored but unused in 0.6.4. V1 includes visible parameters even without documentation, leaving their descriptions empty. |
+
+Stylesheets control the appearance of definition terms, but the current renderer
+does not expose the definition-column indentation as a stylesheet entry. Its
+layout is therefore not a drop-in replacement for `usage_indent_definitions`.
+
 The migration inventory is still being reviewed; this is not yet an exhaustive
 guarantee about unlisted APIs.
 
@@ -1741,8 +1758,8 @@ completion, and a REPL. The full itemized list:
   (`app.schema('appeal', '1.0')` / `app.schema('mcp', '2024-11-05')`).
 * **Tab completion** (`app.completion(shell)` / `app.complete(...)`).
 * A **REPL** (`app.repl()`).
-* Run a command from structured data: `read_mapping` / `read_iterable` /
-  `read_csv`, through the same converters.
+* The existing structured-data readers (`read_mapping`, `read_iterable`, and
+  `read_csv`) now use the shared Plan and Invocation machinery.
 * **Config layering**: `Appeal(config=<dict>)` layers one dict's values
   under the command line (defaults < config < argv). You bind the dict at
   construction and fill it before `main()` (Appeal holds the same object).
@@ -1759,8 +1776,10 @@ completion, and a REPL. The full itemized list:
 * `Appeal(...)` gained `stylesheet=`, `errors=`, `margin=`, and `lazy=`;
   0.6's `positional_argument_usage_format=` knob became the stylesheet's
   `argument_decoration` entry.
-* `@app.subcommand(parent, ...)`, `@app.argument`/`@app.parameter`, and
-  `app.app_class()` added; `@app.option` gained `annotation=`/`default=`.
+* `@app.subcommand(parent, ...)` supports subcommand registration. The existing
+  `argument`/`parameter` decorators and `app.app_class()` remain available;
+  prefer `@app.app()` for new class-based programs. `@app.option` already
+  supported `annotation=` and `default=` in 0.6.4.
 * Two renames: `global_command` → **`precommand`**, and `default_command` →
   **`default`**. The old names survive as compatibility aliases, but the new
   spellings are what to reach for.
