@@ -54,13 +54,12 @@ and finish with one consolidated migration-documentation batch.
     typed validation, mapping/iterable readers, and argv, with and without clamp.
     Full test suite and all 18 standalone call-state specification tests pass.
 
-2. Q08 — Put the call-state specification under the normal test runner.
-    Location: appeal_call_state_spec_tests.py, tests/test_all.py, CI workflows.
-    The 18 specification tests are still marked development-only and CI invokes
-    tests/test_all.py without them. Compare against test_invocation.py, move any
-    unique coverage into the normal suite, and retain the Python-version guard for
-    positional-only syntax. Remove/retire the standalone file only after coverage
-    is accounted for; it should no longer require a separate manual test command.
+2. Q08 — Put the call-state specification under the normal test runner. CLOSED October 12.
+    Accounted for all 18 examples in tests/test_invocation.py, adding four tests
+    and strengthening existing assertions. Removed the redundant standalone file
+    and its packaging exclusion. Positional-only declarations remain guarded and
+    use exec so older interpreters can parse the test module. Full suite passes,
+    including 89 Invocation tests; existing CI already runs this module.
 
 3. Q16 — Separate public package exports from internal implementation names.
     Keep frontend, backend and converters as ordinary, visible submodules; do not
@@ -213,11 +212,35 @@ big tests/test_all.py modification and unrelated untracked files were not commit
 
 ## Executable specification
 
-appeal_call_state_spec_tests.py uses signature-preserving wrappers to record the
-actual args and kwargs. It tests behavior through existing public APIs without
-mocking a proposed CallState implementation. It is intentionally separate from
-the official suite until the implementation exists. Python 3.8+ is required for
-the positional-only declarations in this design test file.
+The former appeal_call_state_spec_tests.py is now consolidated into
+tests/test_invocation.py. Signature-preserving wrappers record actual args and
+kwargs, so Python defaults cannot mask unwanted explicitly supplied arguments.
+All examples exercise public entry points, not just Invocation directly.
+Run python3 tests/test_all.py; no separate specification command is needed.
+
+Coverage accounting for the 18 original examples (test names below are in
+tests/test_invocation.py):
+
+| Original example | Permanent test (without test_ prefix) |
+| --- | --- |
+| Argv omits positional/keyword defaults | argv_omits_defaults |
+| Mapping omits positional/keyword defaults | mapping_omits_positional_and_keyword_defaults |
+| Iterable omits trailing default | mapping_and_rows_leave_python_defaults_omitted |
+| Mapping explicit None is supplied | mapping_explicit_none_is_not_omission |
+| Named value after omitted default uses keyword | mapping_and_rows_leave_python_defaults_omitted |
+| Partial config completes argv | partial_config_and_argv_use_declared_positions |
+| Argv replaces valid config | partial_config_and_argv_use_declared_positions |
+| Overridden invalid config is not converted | partial_config_and_argv_use_declared_positions |
+| Config does not shift argv positions | partial_config_and_argv_use_declared_positions |
+| Late config cannot fill missing early parameters | late_values_do_not_fill_earlier_required_parameters |
+| Complete mapping delivers contiguous positional values | mapping_delivers_contiguous_parameters_in_declaration_order |
+| Config names required positional-only parameter | config_completes_required_positional_only_parameters |
+| Argv fills positional-only config gap | positional_only_config_names_and_unresolved_gaps |
+| Mapping rejects positional-only gap | positional_only_config_names_and_unresolved_gaps |
+| Overlay rejects positional-only gap | positional_only_config_names_and_unresolved_gaps |
+| Absent nested call stays absent | nested_call_is_absent_or_shared_by_both_inputs |
+| Config alone activates nested call without defaults | nested_call_is_absent_or_shared_by_both_inputs |
+| Argv and config fill one nested call | nested_call_is_absent_or_shared_by_both_inputs |
 
 ## Starting implementation (before this work)
 

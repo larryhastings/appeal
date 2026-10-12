@@ -62,7 +62,6 @@ exclude = [
     "appeal.proposal.md",               # design history
     "appeal.streaming.md",
     "appeal_call_state_design_notes.md",
-    "appeal_call_state_spec_tests.py",   # development-only design probes
     "appeal_competitive_analysis.md",
     "survey.md",
     "README.draft.md",                  # the future README, not yet the README

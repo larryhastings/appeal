@@ -1160,6 +1160,31 @@ class InvocationTests(unittest.TestCase):
         self.assertEqual(appeal.read_iterable(command, [['30']]), [(30, 20)])
         self.assertEqual(command.calls, [((), {}), ((), {'second': 50}), ((30,), {})])
 
+    def test_mapping_omits_positional_and_keyword_defaults(self):
+        @observe
+        def command(value='fallback', *, verbose=False):
+            return value, verbose
+
+        self.assertEqual(appeal.read_mapping(command, {}), ('fallback', False))
+        self.assertEqual(command.calls, [((), {})])
+
+    def test_mapping_explicit_none_is_not_omission(self):
+        @observe
+        def command(value=None):
+            return value
+
+        self.assertIsNone(appeal.read_mapping(command, {'value': None}))
+        self.assertEqual(command.calls, [((None,), {})])
+
+    def test_mapping_delivers_contiguous_parameters_in_declaration_order(self):
+        @observe
+        def command(a: int, b: int, c: int, d=0, e=0):
+            return a, b, c, d, e
+
+        self.assertEqual(appeal.read_mapping(command, {'c': 50, 'b': 30, 'a': 10}),
+                         (10, 30, 50, 0, 0))
+        self.assertEqual(command.calls, [((10, 30, 50), {})])
+
     def test_option_grammar_override_does_not_replace_python_default(self):
         app = appeal.Appeal(default_mappings=None)
 
@@ -1226,11 +1251,13 @@ class OverlayTests(unittest.TestCase):
         app = self.app(bruiser, {'bruiser': {'c': 50}})
         self.assertEqual(app.process(['bruiser', '10', '30']).result,
                          (10, 30, 50, 0, 0))
-        app.config = {'bruiser': {'b': 'invalid', 'c': 'invalid'}}
-        self.assertEqual(app.process(['bruiser', '10', '30', '70']).result,
-                         (10, 30, 70, 0, 0))
+        for config in ({'c': 50}, {'b': 50}, {'b': 'invalid', 'c': 'invalid'}):
+            with self.subTest(config=config):
+                app.config = {'bruiser': config}
+                self.assertEqual(app.process(['bruiser', '10', '30', '70']).result,
+                                 (10, 30, 70, 0, 0))
         self.assertEqual(bruiser.calls,
-                         [((10, 30, 50), {}), ((10, 30, 70), {})])
+                         [((10, 30, 50), {})] + [((10, 30, 70), {})] * 3)
 
     def test_late_values_do_not_fill_earlier_required_parameters(self):
         @observe
@@ -1260,6 +1287,9 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(app.process(['command', 'remote']).result, ('remote', 5))
         self.assertEqual(connection.calls,
                          [((), {'retries': 5}), (('remote',), {'retries': 5})])
+        self.assertEqual(command.calls,
+                         [((), {}), ((('localhost', 5),), {}),
+                          ((('remote', 5),), {})])
 
     def test_required_nested_operands_can_come_from_config(self):
         @observe
@@ -1294,6 +1324,16 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(connection.calls, [])
 
     @unittest.skipIf(sys.version_info < (3, 8), 'positional-only syntax')
+    def test_config_completes_required_positional_only_parameters(self):
+        namespace = {}
+        exec('def command(a: int, b: int, c: int, /):\n'
+             '    return a, b, c\n', namespace)
+        command = observe(namespace['command'])
+        app = self.app(command, {'command': {'c': 50}})
+        self.assertEqual(app.process(['command', '10', '30']).result, (10, 30, 50))
+        self.assertEqual(command.calls, [((10, 30, 50), {})])
+
+    @unittest.skipIf(sys.version_info < (3, 8), 'positional-only syntax')
     def test_positional_only_config_names_and_unresolved_gaps(self):
         namespace = {}
         exec('def command(first=10, second=20, /):\n'
@@ -1304,7 +1344,9 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(command.calls, [((30, 50), {})])
         with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
             app.process(['command'])
-        self.assertEqual(len(command.calls), 1)
+        with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
+            appeal.read_mapping(command, {'second': 50})
+        self.assertEqual(command.calls, [((30, 50), {})])
 
     def test_immediate_action_precedes_invalid_config_conversion(self):
         @observe
