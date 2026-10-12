@@ -9,9 +9,9 @@ from big import test
 from big.builtin import load
 load('appeal')
 
+from appeal import backend, converters
 import appeal
 from appeal import frontend
-from appeal.backend import Invocation
 
 
 def observe(function):
@@ -24,6 +24,39 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_core_modules_are_eager_and_implementation_names_stay_on_them(self):
+        import subprocess
+        # A fresh interpreter distinguishes eager imports from modules loaded
+        # by earlier tests, including readers and help rendering.
+        source = '''
+import sys
+import appeal
+for name in ('frontend', 'backend', 'converters'):
+    assert vars(appeal)[name] is sys.modules['appeal.' + name]
+for name in ('ParseState', 'EraState', 'StagedCall', 'ConfigSection',
+             'Invocation', 'Converter', 'Decorations', 'IteratorContext',
+             'iterator_context', 'converter_for', 'build_converters', 'execute'):
+    assert name not in vars(appeal), name
+    assert '_' + name not in vars(appeal), name
+for name in ('ParseState', 'EraState', 'StagedCall', 'ConfigSection'):
+    cls = getattr(appeal.backend, name)
+    assert cls.__module__ == 'appeal.backend'
+    assert not hasattr(appeal.backend, '_' + name)
+assert appeal.Option is appeal.converters.Option
+assert appeal.MultiOption is appeal.converters.MultiOption
+assert appeal.Validator is appeal.converters.Validator
+assert appeal.validate_range is appeal.converters.validate_range
+assert appeal.is_option is appeal.converters.is_option
+assert appeal.is_multioption is appeal.converters.is_multioption
+assert appeal.default_options is appeal.frontend.default_options
+assert appeal.build_plan is appeal.frontend.build_plan
+if sys.version_info >= (3, 7):
+    for name in ('appeal.presentation', 'appeal.completion', 'appeal.load',
+                 'appeal.schema', 'appeal.mcp', 'inspect', 'big.markdown'):
+        assert name not in sys.modules, name
+'''
+        subprocess.run([sys.executable, '-c', source], check=True)
+
     def test_short_option_equals_is_literal_input(self):
         app = appeal.Appeal(default_mappings=None)
 
@@ -108,7 +141,7 @@ class InvocationTests(unittest.TestCase):
                 parser = SimpleNamespace(
                     root=backend.converter_for(plan)(), invoked=[],
                     execute=Mock(return_value='result'))
-                call = appeal._StagedCall(kind, node, parser,
+                call = backend.StagedCall(kind, node, parser,
                                           word='command', callable=command)
                 holder = SimpleNamespace(instances=[])
                 self.assertEqual(call.execute(holder, {}), 'result')
@@ -122,7 +155,7 @@ class InvocationTests(unittest.TestCase):
                 error.usage = object()
                 original_usage = error.usage
                 parser.execute = Mock(side_effect=error)
-                call = appeal._StagedCall(kind, node, parser,
+                call = backend.StagedCall(kind, node, parser,
                                           word='command', callable=command)
                 holder.instances.clear()
                 with patch.object(error, '_resolve') as resolve:
@@ -149,7 +182,7 @@ class InvocationTests(unittest.TestCase):
             for kind, expected in (('era', immediate), ('help', True),
                                    ('command', False), ('default', False)):
                 with self.subTest(immediate=immediate, kind=kind):
-                    call = appeal._StagedCall(kind, None, parser)
+                    call = backend.StagedCall(kind, None, parser)
                     self.assertIs(call.parser, parser)
                     self.assertEqual(call.immediate, expected)
                     # This call's phase policy is fixed when it is staged.
@@ -164,8 +197,8 @@ class InvocationTests(unittest.TestCase):
         @app.precommand()
         def command(*, count: int = 0):
             return count
-        resolve = appeal._ConfigSection.from_mapping
-        with patch.object(appeal._ConfigSection, 'from_mapping', wraps=resolve) as spy:
+        resolve = backend.ConfigSection.from_mapping
+        with patch.object(backend.ConfigSection, 'from_mapping', wraps=resolve) as spy:
             self.assertEqual(app.process([]).result, 3)
         self.assertEqual(spy.call_count, 1)
 
@@ -196,8 +229,8 @@ class InvocationTests(unittest.TestCase):
                 section = CountedMapping(port=raw)
                 app.config = {'connection': section}
                 converted.clear()
-                resolve = appeal._ConfigSection.from_mapping
-                with patch.object(appeal._ConfigSection, 'from_mapping',
+                resolve = backend.ConfigSection.from_mapping
+                with patch.object(backend.ConfigSection, 'from_mapping',
                                   wraps=resolve) as spy:
                     self.assertEqual(app.process(argv).result, expected)
                 self.assertEqual(spy.call_count, 1)
@@ -219,7 +252,7 @@ class InvocationTests(unittest.TestCase):
             return spot
 
         argv = ['--spot', '1', '2', 'name']
-        app._scan_node(appeal._ParseState(argv), top=True)
+        app._scan_node(backend.ParseState(argv), top=True)
         self.assertEqual(seen, [])
         self.assertEqual(app.process(argv).result, (1, 2))
         self.assertCountEqual(seen, [('first', 'name'), ('point', 1, 2),
@@ -270,18 +303,17 @@ class InvocationTests(unittest.TestCase):
         self.assertEqual(seen, ['early', 'later', 'first'])
 
     def test_option_classifiers_are_requested_only_for_ambiguous_tokens(self):
-        from appeal.backend import is_option_token
         calls = []
         def get_classifiers():
             calls.append(True)
             return {'1', '2'}, set(), set()
         for token, expected in (('value', False), ('-', False), ('--', False),
                                 ('--value', True), ('-v', True)):
-            self.assertEqual(is_option_token(token, get_classifiers), expected)
+            self.assertEqual(backend.is_option_token(token, get_classifiers), expected)
         self.assertEqual(calls, [])
-        self.assertTrue(is_option_token('-12', get_classifiers))
-        self.assertFalse(is_option_token('-3', get_classifiers))
-        self.assertTrue(is_option_token('-3x', get_classifiers))
+        self.assertTrue(backend.is_option_token('-12', get_classifiers))
+        self.assertFalse(backend.is_option_token('-3', get_classifiers))
+        self.assertTrue(backend.is_option_token('-3x', get_classifiers))
         self.assertEqual(len(calls), 3)
 
     def test_option_finalizes_only_after_all_occurrences(self):
@@ -357,8 +389,8 @@ class InvocationTests(unittest.TestCase):
                     return record
                 self.assertEqual(app.process([]).result, 'omitted')
                 self.assertEqual(instances, [])
-                self.assertTrue(appeal.is_option(Record))
-                self.assertEqual(appeal.is_multioption(Record),
+                self.assertTrue(converters.is_option(Record))
+                self.assertEqual(converters.is_multioption(Record),
                                  base is appeal.MultiOption)
                 expected = ((((1, 2), (3, 4)), 'first')
                             if base is appeal.MultiOption else (((3, 4),), None))
@@ -616,12 +648,11 @@ class InvocationTests(unittest.TestCase):
 
     def test_trailing_reservation_preserves_unclaimed_token_order(self):
         from _collections import deque
-        from appeal.backend import Engine, converter_for
         def sources(*items):
             return items
         def copy(src: sources, dst, log, *, output='', verbose=False):
             return src, dst, log, output, verbose
-        cls = converter_for(frontend.build_plan(copy))
+        cls = backend.converter_for(frontend.build_plan(copy))
         for argv, result in (
             (['same', 'same', '--output', 'not-a-destination', 'dest',
               '--verbose', 'log'],
@@ -633,7 +664,7 @@ class InvocationTests(unittest.TestCase):
         ):
             with self.subTest(argv=argv):
                 words = deque(argv)
-                engine = Engine(words, cls())
+                engine = backend.Engine(words, cls())
                 engine.parse()
                 self.assertEqual(engine.execute(), result)
                 self.assertFalse(words)
@@ -642,7 +673,7 @@ class InvocationTests(unittest.TestCase):
         # would correctly reject the unknown option inside the sources group.
         words = deque(['a', 'dest', '--verbose', 'log', '--unknown', 'later'])
         converter = cls()
-        engine = Engine(words, converter)
+        engine = backend.Engine(words, converter)
         engine.enter(converter)
         self.assertEqual(converter.reserve, ['dest', 'log'])
         self.assertEqual(list(words), ['a', '--verbose', '--unknown', 'later'])
@@ -813,7 +844,6 @@ class InvocationTests(unittest.TestCase):
         self.assertEqual(calls, [app])
 
     def test_config_section_retains_strictness_for_deferred_child_values(self):
-        from appeal import _ConfigSection
         def settings(value: int = 0, *, enabled=False):
             return value, enabled
         def nested(*, config: settings = None):
@@ -823,11 +853,11 @@ class InvocationTests(unittest.TestCase):
         plan = frontend.build_plan(command)
         data = {'child': {'config': {'value': 5, 'unknown': 'ignored'}}}
         for strict in (True, False):
-            section = _ConfigSection.from_mapping(
+            section = backend.ConfigSection.from_mapping(
                 plan, (), data, None, strict=strict)
             self.assertIs(section.strict, strict)
             self.assertIs(section.children[0][1].strict, strict)
-            invocation = Invocation(plan)
+            invocation = backend.Invocation(plan)
             section.apply(invocation)
             if strict:
                 with self.assertRaises(appeal.DataError):
@@ -970,7 +1000,7 @@ class InvocationTests(unittest.TestCase):
             raise AssertionError('validate executed child')
         def command(first: child):
             raise AssertionError('validate executed command')
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.prepare()
         call.validate()
 
@@ -1026,9 +1056,9 @@ class InvocationTests(unittest.TestCase):
             return value, flag
 
         plan = frontend.build_plan(command)
-        absent = Invocation(plan)
+        absent = backend.Invocation(plan)
         self.assertEqual(absent(), ('default', False))
-        explicit = Invocation(plan)
+        explicit = backend.Invocation(plan)
         explicit['value'] = None
         self.assertEqual(explicit(), (None, False))
         self.assertEqual(command.calls, [((), {}), ((None,), {})])
@@ -1038,7 +1068,7 @@ class InvocationTests(unittest.TestCase):
         def command(a, b, c, optional=0):
             return a, b, c, optional
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.update(c=50, a=10, b=30)
         self.assertEqual(call(), (10, 30, 50, 0))
         self.assertEqual(command.calls, [((10, 30, 50), {})])
@@ -1048,7 +1078,7 @@ class InvocationTests(unittest.TestCase):
         def command(first=10, second=20):
             return first, second
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call['second'] = 50
         self.assertEqual(call(), (10, 50))
         self.assertEqual(command.calls, [((), {'second': 50})])
@@ -1058,7 +1088,7 @@ class InvocationTests(unittest.TestCase):
         def command(a, b, *, token):
             pass
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call['b'] = 50
         with self.assertRaisesRegex(appeal.AppealDataError, "missing argument 'a'"):
             call()
@@ -1072,7 +1102,7 @@ class InvocationTests(unittest.TestCase):
         def command(first, *rest, **extras):
             return first, rest, extras
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.update(first=1, rest=[2, 3], colour='blue')
         self.assertEqual(call(), (1, (2, 3), {'colour': 'blue'}))
         self.assertEqual(command.calls, [((1, 2, 3), {'colour': 'blue'})])
@@ -1081,7 +1111,7 @@ class InvocationTests(unittest.TestCase):
         def command(first=10, *rest):
             return first, rest
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call['rest'] = [20]
         with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
             call()
@@ -1090,7 +1120,7 @@ class InvocationTests(unittest.TestCase):
         def command(first, **extras):
             return first, extras
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call['first'] = 1
         call['first'] = 2
         self.assertEqual(call(), (2, {}))
@@ -1099,7 +1129,7 @@ class InvocationTests(unittest.TestCase):
         def command():
             pass
 
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         with self.assertRaises(KeyError):
             call['typo'] = 1
 
@@ -1111,7 +1141,7 @@ class InvocationTests(unittest.TestCase):
         plan = frontend.build_plan(scope['command'])
         self.assertIs(plan.signature.parameters['first'].kind,
                       frontend.POSITIONAL_ONLY)
-        call = Invocation(plan)
+        call = backend.Invocation(plan)
         call['second'] = 50
         with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
             call()
@@ -1128,8 +1158,8 @@ class InvocationTests(unittest.TestCase):
 
         plan = frontend.build_plan(Receiver.command, method_of=Receiver.__qualname__)
         self.assertNotIn('self', plan.signature.parameters)
-        first = Invocation(plan, self=Receiver('first'))
-        second = Invocation(plan, self=Receiver('second'))
+        first = backend.Invocation(plan, self=Receiver('first'))
+        second = backend.Invocation(plan, self=Receiver('second'))
         first['value'] = 1
         second['value'] = 2
         self.assertEqual(first(), ('first', 1))
@@ -1142,7 +1172,7 @@ class InvocationTests(unittest.TestCase):
             return value
 
         plan = frontend.build_plan(command)
-        calls = [Invocation(plan) for _ in range(1000)]
+        calls = [backend.Invocation(plan) for _ in range(1000)]
         for index, call in enumerate(calls):
             call['value'] = index
         with ThreadPoolExecutor(max_workers=8) as executor:
@@ -1437,7 +1467,7 @@ class InvocationInterfaceTests(unittest.TestCase):
     def test_mapping_helpers_preserve_assignment_checks(self):
         def command(first=0, second=0):
             return first, second
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         self.assertEqual(call.get('missing', 10), 10)
         self.assertNotIn('missing', call)
         with self.assertRaises(KeyError):
@@ -1448,7 +1478,7 @@ class InvocationInterfaceTests(unittest.TestCase):
         self.assertEqual(call.setdefault('first', 2), 1)
         call.update([('second', 3)])
         call.update({'second': 4}, first=5)
-        copy = Invocation(call.plan)
+        copy = backend.Invocation(call.plan)
         copy.update(call)
         self.assertEqual(dict(copy), {'first': 5, 'second': 4})
         self.assertEqual(list(copy.keys()), ['first', 'second'])
@@ -1459,14 +1489,13 @@ class InvocationInterfaceTests(unittest.TestCase):
             copy.update({}, {})
         def extras(**kwargs):
             return kwargs
-        extra_call = Invocation(frontend.build_plan(extras))
+        extra_call = backend.Invocation(frontend.build_plan(extras))
         extra_call.update(self='receiver keyword', other='source keyword')
         self.assertEqual(extra_call(),
                          {'self': 'receiver keyword', 'other': 'source keyword'})
 
     def test_reader_keeps_deferred_inputs_and_child_calls(self):
         from appeal.load import _Reader
-        from appeal.backend import DeferredValue
         def child(value: int):
             return value * 2
         def command(first: child):
@@ -1476,7 +1505,7 @@ class InvocationInterfaceTests(unittest.TestCase):
                               {'first': {'value': 3}})
         nested = call['first']
         deferred = nested['value']
-        self.assertIsInstance(deferred, DeferredValue)
+        self.assertIsInstance(deferred, backend.DeferredValue)
         self.assertEqual(call(), 6)
         self.assertIs(call['first'], nested)
         self.assertIs(nested['value'], deferred)
@@ -1489,8 +1518,8 @@ class InvocationInterfaceTests(unittest.TestCase):
             return value
         def command(first: child, *, last: child = None):
             return first, last
-        call = Invocation(frontend.build_plan(command))
-        last = Invocation(frontend.build_plan(child))
+        call = backend.Invocation(frontend.build_plan(command))
+        last = backend.Invocation(frontend.build_plan(child))
         last['value'] = 'keyword'
         call['last'] = last
         first = call.child('first')
@@ -1504,9 +1533,8 @@ class InvocationInterfaceTests(unittest.TestCase):
         self.assertIs(call['last'], last)
 
     def test_deferred_inputs_follow_declarations_including_variadics(self):
-        from appeal.backend import DeferredValue
         events = []
-        class Input(DeferredValue):
+        class Input(backend.DeferredValue):
             def __init__(self, label):
                 self.label = label
             def resolve(self):
@@ -1514,7 +1542,7 @@ class InvocationInterfaceTests(unittest.TestCase):
                 self.value = self.label
         def command(first, *rest, last=None, **extras):
             return first, rest, last, extras
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.update(z=Input('z'), y=Input('y'), last=Input('last'),
                     rest=[Input('r1'), Input('r2')], first=Input('first'))
         self.assertEqual(call(),
@@ -1543,7 +1571,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             raise ValueError('rejected')
         def command(first: child):
             return first
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.child('first')['value'] = 'bad'
         with self.assertRaisesRegex(appeal.AppealDataError, 'not a valid child: rejected') as caught:
             call()
@@ -1559,7 +1587,7 @@ class InvocationInterfaceTests(unittest.TestCase):
     def test_command_body_errors_are_not_converter_errors(self):
         def command():
             raise ValueError('command bug')
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         with self.assertRaisesRegex(ValueError, 'command bug'):
             call()
 
@@ -1568,7 +1596,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             return value
         def command(auth: child = None, **extras):
             return auth, extras
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         self.assertNotIn('auth', call)
         self.assertIsNone(call.get('auth'))
         with self.assertRaises(KeyError):
@@ -1585,7 +1613,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             return user
         def command(auth: credentials = None, other=0):
             return auth, other
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         child = call.child('auth')
         self.assertIs(call.child('auth'), child)
         self.assertIs(call['auth'], child)
@@ -1602,13 +1630,13 @@ class InvocationInterfaceTests(unittest.TestCase):
             return user
         def command(auth: credentials):
             return auth
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         with self.assertRaises(appeal.AppealDataError):
             call.validate()
         self.assertNotIn('auth', call)
         self.assertEqual(call(), 'guest')
         child = call['auth']
-        self.assertIsInstance(child, Invocation)
+        self.assertIsInstance(child, backend.Invocation)
         self.assertEqual(dict(child), {})
         self.assertEqual(call(), 'guest')
         self.assertIs(call['auth'], child)
@@ -1622,7 +1650,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             return value
         def command(first: child, second: child):
             return first, second
-        call = Invocation(frontend.build_plan(command))
+        call = backend.Invocation(frontend.build_plan(command))
         call.child('first')['value'] = 1
         call.child('second')['value'] = 2
         self.assertIsNone(call.prepare())
@@ -1639,7 +1667,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             return first
         plan = frontend.build_plan(command)
         clone = plan.clone()
-        call = Invocation(clone)
+        call = backend.Invocation(clone)
         self.assertIs(call.child('first').plan, clone.slots[0].child)
         self.assertIsNot(clone.slots[0].child, plan.slots[0].child)
 

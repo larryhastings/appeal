@@ -61,18 +61,29 @@ and finish with one consolidated migration-documentation batch.
     use exec so older interpreters can parse the test module. Full suite passes,
     including 89 Invocation tests; existing CI already runs this module.
 
-3. Q16 — Separate public package exports from internal implementation names.
-    Keep frontend, backend and converters as ordinary, visible submodules; do not
-    introduce a new core module merely to house them. Import internal modules and
-    qualify their members (backend.ParseState), instead of importing those members
-    into appeal's package namespace. Remove leading underscores from internal
-    module-level names where the module boundary now conveys their status.
-    Keep deliberate public exports such as Option and validate_range, and keep
-    class-private methods private where appropriate. Internal submodule contents
-    are not a supported public API simply because their names lack underscores.
-    Preserve verbatim big snippet contents and refresh markers, and the preference
-    for a few substantial modules. Update all callers and tests. Keep this a
-    mechanical ownership/import/naming change, separate from behavior changes.
+3. Q16 — Separate public package exports from internal implementation names. CLOSED October 12.
+    frontend, backend and converters are explicitly eager, ordinary submodules.
+    ParseState, EraState, StagedCall, ConfigSection and their helpers now live in
+    backend; helpers combining Plans live in frontend. Module-level implementation
+    classes/functions in the three core modules use ordinary names; class-private
+    methods retain underscores. Internal callers qualify cross-module references.
+    No new modules or compatibility aliases for relocated internals were added.
+    A separate proposal to put an Appeal instance's internals under app._core
+    was discussed and deferred: not part of this release's review queue.
+    Deliberate public exports, including Option, validators, option classifiers,
+    and public construction helpers remain on appeal. Optional features stay lazy.
+    The iterator snippet moved verbatim to backend, with updated refresh commands;
+    both snippet checks pass. The full suite passes, including 90 Invocation tests
+    and a fresh-process namespace/eager-import test.
+    Branch-coverage comparison against committed 9396bd6: both report 99%, with
+    exactly 36 missed statements and 18 partial branches. No new coverage gaps;
+    the iterator snippet's existing gaps moved from __init__ to backend. The
+    temporary baseline worktree was removed after comparison.
+    Smoke benchmark: 100 fresh-process samples per case, five warmups, pinned to
+    the same CPU. Raw medians before/after (ms): Python 8.980/8.905, import
+    12.011/12.095, grep 14.204/14.215, git commit 14.859/14.892. After subtracting
+    each run's interpreter baseline: import 3.031/3.191, grep 5.224/5.311,
+    git 5.879/5.987. Small differences, no substantial end-to-end regression.
 
 4. Q02 — Stop inspecting a converter's signature repeatedly. Confirmed duplicate work.
     Location: frontend.py, Plan.child_for, Build.plan, SignaturePlan.__init__,
@@ -102,7 +113,7 @@ and finish with one consolidated migration-documentation batch.
 
 7. Q03 — Remove the obsolete callable-wiring pass. Strong removal candidate.
     Location: backend.py, Converter.fixup_converters/_fixup_children,
-    _child_converters, build_converters, and _build_class.fixup_children.
+    child_converters, build_converters, and build_class.fixup_children.
     Generated classes already carry Plans; Invocation calls the Plan. The separate
     class.converter callable field appears to be read only by its own recursive
     wiring guard. Verify consumers, remove this self-maintaining duplicate state
@@ -110,7 +121,7 @@ and finish with one consolidated migration-documentation batch.
     fields (different meanings, still live). Test nested and class-based calls.
 
 8. Q04 — Separate static registration analysis from per-call binding. Design proposal.
-    Location: backend.py, _build_class.register, handlers_of, Engine.prepend.
+    Location: backend.py, build_class.register, handlers_of, Engine.prepend.
     Each registration rewalks child Plans to build nested option paths, resolve
     shadowing and arrange pre-option insertion. handlers_of creates a scratch
     Engine and discards its instruction stack just to obtain bindings.

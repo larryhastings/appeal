@@ -1539,6 +1539,16 @@ All descend from `appeal.AppealError`.
 `AppealDataError`, `AppealCommandError`--exists for precise `except` clauses;
 the four names above are the ones you reach for.)
 
+## Implementation modules
+
+The supported API is exposed through `appeal`. Its `frontend`, `backend`, and
+`converters` submodules are imported eagerly for the command-line fast path.
+Implementation names such as `backend.Invocation` and `frontend.Plan` do not
+need leading underscores: their modules identify them as internal machinery,
+not additional supported interfaces. Public converters such as `appeal.Option`
+and `appeal.validate_range` remain available directly on the package.
+Rendering, completion, and other optional features are loaded when needed.
+
 ## Maintaining borrowed big snippets
 
 Borrowed code stays inside named `big.snip` regions, including required license
@@ -1548,7 +1558,7 @@ Appeal checkout:
 
 ```sh
 python3 -m big.snip sync ../big/big/text.py appeal/converters.py
-python3 -m big.snip sync ../big/big/itertools.py appeal/__init__.py
+python3 -m big.snip sync ../big/big/itertools.py appeal/backend.py
 ```
 
 These commands preserve code outside the snippet regions. To check without
@@ -1556,7 +1566,7 @@ changing files:
 
 ```sh
 python3 -m big.snip check ../big/big/text.py appeal/converters.py "big toy_multisplit"
-python3 -m big.snip check ../big/big/itertools.py appeal/__init__.py "big iterator context"
+python3 -m big.snip check ../big/big/itertools.py appeal/backend.py "big iterator context"
 ```
 
 ## Upgrading from 0.6.4

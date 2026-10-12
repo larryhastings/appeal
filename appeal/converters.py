@@ -293,7 +293,7 @@ class Validator:
         raise NotImplementedError
 
 
-class _ChoiceValidator(Validator):
+class ChoiceValidator(Validator):
     __name__ = 'validate'
 
     def __init__(self, converter, values):
@@ -329,10 +329,10 @@ def validate(*values, type=None):
 
     if type is bool:
         type = boolean          # CLI text uses the boolean language, not truthiness
-    return _ChoiceValidator(type, values)
+    return ChoiceValidator(type, values)
 
 
-class _RangeValidator(Validator):
+class RangeValidator(Validator):
     __name__ = 'validate_range'
 
     def __init__(self, converter, start, stop, clamp):
@@ -368,7 +368,7 @@ def validate_range(start, stop=None, *, type=None, clamp=False):
     if type is None:
         type = start.__class__
 
-    return _RangeValidator(type, start, stop, clamp)
+    return RangeValidator(type, start, stop, clamp)
 
 
 _TRUTHY = frozenset(('true', 'yes', 'on', '1'))
@@ -452,7 +452,7 @@ def counter(delta=1, clamp=None):
     return Counter
 
 
-class _ProcessStream:
+class ProcessStream:
     """
     The safe wrapper file() puts around a process-standard stream
     (sys.stdin or sys.stdout, spelled '-' on the command line).
@@ -494,7 +494,7 @@ class _ProcessStream:
         return self._closed
 
     def __repr__(self):
-        return f'<_ProcessStream {self._stream!r}>'
+        return f'<ProcessStream {self._stream!r}>'
 
 
 def file(mode='r', *, buffering=-1, encoding=None, errors=None,
@@ -507,7 +507,7 @@ def file(mode='r', *, buffering=-1, encoding=None, errors=None,
 
     '-' means the process-standard stream instead: sys.stdin for
     reading modes, sys.stdout for writing modes ('b' modes get
-    the .buffer layer), wrapped in _ProcessStream so close() is
+    the .buffer layer), wrapped in ProcessStream so close() is
     safe.  '-' with a '+' mode refuses--the standard streams
     aren't read-write.  (And /dev/stderr needs no convention:
     it's a path, so the ordinary open() branch handles it.)
@@ -528,7 +528,7 @@ def file(mode='r', *, buffering=-1, encoding=None, errors=None,
                     f"standard streams aren't read-write)")
             if 'b' in mode:
                 stream = stream.buffer
-            return _ProcessStream(stream)
+            return ProcessStream(stream)
         try:
             return open(value, mode, buffering=buffering,
                         encoding=encoding, errors=errors,
@@ -542,7 +542,7 @@ def file(mode='r', *, buffering=-1, encoding=None, errors=None,
     return file_converter
 
 
-class _Subscriptable(type):
+class Subscriptable(type):
     """
     v1's crazy science magic, restored for Python 3.6:
     accumulator[int] parameterizes via a metaclass __getitem__,
@@ -553,7 +553,7 @@ class _Subscriptable(type):
         return cls._parameterize(types)
 
 
-def _accumulator_option(types):
+def accumulator_option(types):
     "accumulator[...]'s option(): one operand per type, appended."
     names = [f'v{i}' for i in range(len(types))]
     params = ', '.join(f'{n}: _t{i}' for i, n in enumerate(names))
@@ -564,7 +564,7 @@ def _accumulator_option(types):
     return namespace['option']
 
 
-class accumulator(MultiOption, metaclass=_Subscriptable):
+class accumulator(MultiOption, metaclass=Subscriptable):
     """
     A repeatable option collecting values into a list.  Subscript
     for types: accumulator[int] collects ints; accumulator[int, str]
@@ -587,13 +587,13 @@ class accumulator(MultiOption, metaclass=_Subscriptable):
     def _parameterize(cls, types):
         if not isinstance(types, tuple):
             types = (types,)
-        sub = _Subscriptable('accumulator', (cls,),
-                             {'option': _accumulator_option(types)})
+        sub = Subscriptable('accumulator', (cls,),
+                             {'option': accumulator_option(types)})
         sub.recipe = True
         return sub
 
 
-class mapping(MultiOption, metaclass=_Subscriptable):
+class mapping(MultiOption, metaclass=Subscriptable):
     """
     A repeatable option collecting KEY=VALUE pairs into a dict:
     --define KEY=VALUE.  ONE operand per occurrence, split on the
@@ -633,7 +633,7 @@ class mapping(MultiOption, metaclass=_Subscriptable):
             raise TypeError("mapping[...] needs exactly a key type and "
                             "a value type (one KEY=VALUE per occurrence)")
         key_type, value_type = types
-        sub = _Subscriptable('mapping', (cls,),
+        sub = Subscriptable('mapping', (cls,),
                              {'_key_converter': staticmethod(key_type),
                               '_value_converter': staticmethod(value_type)})
         sub.recipe = True

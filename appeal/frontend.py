@@ -22,8 +22,10 @@ returns a Signature whose `.parameters` is an ordered name->Parameter dict, and
 
 import math
 
+from . import converters, ConfigurationError, escaped, _r
 
-def _analyze_operand_counts(fill, ceiling, unbounded=False):
+
+def analyze_operand_counts(fill, ceiling, unbounded=False):
     "Exact counts accepted by a greedy fill, up to its saturation point."
     unbounded_from = ceiling if unbounded and fill(ceiling) == ceiling else None
     stop = ceiling if unbounded_from is not None else ceiling + 1
@@ -59,18 +61,18 @@ def analyze_head_counts(plans):
             unbounded = True
             break
         ceiling += plan.maximum
-    return _analyze_operand_counts(fill, ceiling, unbounded)
+    return analyze_operand_counts(fill, ceiling, unbounded)
 
 
-class _Empty:
+class Empty:
     __slots__ = ()
     def __repr__(self):
         return '<empty>'
 
-empty = _Empty()
+empty = Empty()
 
 
-class _Kind:
+class Kind:
     __slots__ = ('name', 'ordinal')
     def __init__(self, name, ordinal):
         self.name = name
@@ -79,14 +81,14 @@ class _Kind:
         return self.name
     # singletons -> identity is equality; ordering by ordinal for completeness
     def __lt__(self, other):
-        return self.ordinal < other.ordinal if isinstance(other, _Kind) else NotImplemented
+        return self.ordinal < other.ordinal if isinstance(other, Kind) else NotImplemented
 
 
-POSITIONAL_ONLY       = _Kind('POSITIONAL_ONLY', 0)
-POSITIONAL_OR_KEYWORD = _Kind('POSITIONAL_OR_KEYWORD', 1)
-VAR_POSITIONAL        = _Kind('VAR_POSITIONAL', 2)
-KEYWORD_ONLY          = _Kind('KEYWORD_ONLY', 3)
-VAR_KEYWORD           = _Kind('VAR_KEYWORD', 4)
+POSITIONAL_ONLY       = Kind('POSITIONAL_ONLY', 0)
+POSITIONAL_OR_KEYWORD = Kind('POSITIONAL_OR_KEYWORD', 1)
+VAR_POSITIONAL        = Kind('VAR_POSITIONAL', 2)
+KEYWORD_ONLY          = Kind('KEYWORD_ONLY', 3)
+VAR_KEYWORD           = Kind('VAR_KEYWORD', 4)
 
 # ordinal-indexed, to translate a real inspect._ParameterKind (an IntEnum)
 # back to ours when we delegate to the real inspect (see _adopt).
@@ -121,7 +123,7 @@ _CO_COROUTINE   = 0x80      # async def: a coroutine function
 _CO_ASYNC_GEN   = 0x200     # async def with yield
 
 
-def _is_coroutine_function(callable):
+def is_coroutine_function(callable):
     "An `async def` (function, or bound method of one)--never a class."
     fn = getattr(callable, '__func__', callable)
     co = getattr(fn, '__code__', None)
@@ -143,33 +145,33 @@ class Signature:
         recursive grammars, including Option methods, have child Plans.
         """
         parameters = list(self.parameters.values())
-        converters = []
+        value_converters = []
         minimum = 0
         for parameter in parameters:
             if parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY,
                                       inspect.Parameter.POSITIONAL_OR_KEYWORD):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{context}: {what} parameter {_r(parameter.name)} must be "
                     f"positional in a leaf-only value option")
             if parameter.default is inspect.Parameter.empty:
                 minimum += 1
             else:
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{context}: {what} parameter {_r(parameter.name)} can't have "
                     f"a default here")
             annotation = parameter.annotation
             if annotation is inspect.Parameter.empty:
                 annotation = str
             annotation = dereference_annotated(annotation)
-            converters.append(_leaf_callable(annotation, context))
-        return tuple(converters), minimum
+            value_converters.append(leaf_callable(annotation, context))
+        return tuple(value_converters), minimum
 
 
-class _Uninspectable(Exception):
+class Uninspectable(Exception):
     "No __code__ to read -- signature() falls back to the real inspect."
 
 
-def _adopt(sig, inspect):
+def adopt(sig, inspect):
     """
     Translate a real inspect.Signature into ours, so callers only ever see our
     sentinels.  Real inspect uses its own `empty` (compared with `is`) and its
@@ -186,7 +188,7 @@ def _adopt(sig, inspect):
     return Signature(params)
 
 
-def _resolve(callable):
+def resolve(callable):
     """
     Find the __code__-bearing function behind a callable and whether its first
     positional (self/cls) should be dropped -- mirroring what inspect.signature
@@ -216,14 +218,14 @@ def _resolve(callable):
             return new, True
         if init is object.__init__ and new is object.__new__:
             return None, False                  # a plain class: no parameters
-        raise _Uninspectable                    # a builtin type: real inspect
+        raise Uninspectable                    # a builtin type: real inspect
 
     # a callable instance: its __call__ (drop self)
     call = getattr(type(callable), '__call__', None)
     if call is not None and hasattr(call, '__code__'):
         return call, True
 
-    raise _Uninspectable                        # a builtin/uninspectable callable
+    raise Uninspectable                        # a builtin/uninspectable callable
 
 
 def signature(callable):
@@ -233,7 +235,7 @@ def signature(callable):
     sig = getattr(callable, '__signature__', None)
     if sig is not None:
         import inspect
-        return _adopt(inspect.signature(callable), inspect)
+        return adopt(inspect.signature(callable), inspect)
 
     # a wrapper wearing the face of the function it wraps
     # (functools.wraps sets __wrapped__): the PUBLIC signature is the
@@ -256,13 +258,13 @@ def signature(callable):
         return signature(wrapped)
 
     try:
-        func, skip = _resolve(callable)
-    except _Uninspectable:
+        func, skip = resolve(callable)
+    except Uninspectable:
         # a builtin / C callable: hand it to the real inspect, which knows the
         # Argument Clinic signatures most builtins now carry (and raises the
         # same ValueError we would when there genuinely isn't one).
         import inspect
-        return _adopt(inspect.signature(callable), inspect)
+        return adopt(inspect.signature(callable), inspect)
     if func is None:
         return Signature({})
 
@@ -334,9 +336,9 @@ import sys as _sys
 
 # the builtin union spelling (X | None), feature-detected: 3.10+ has it
 try:
-    _UnionType = type(int | str)
+    UnionType = type(int | str)
 except TypeError:      # pragma: no cover -- 3.6..3.9 only; the 3.6 test
-    _UnionType = None  # runs exercise it, where coverage doesn't gate
+    UnionType = None  # runs exercise it, where coverage doesn't gate
 inspect = _sys.modules[__name__]
 
 class Terminal:
@@ -412,7 +414,7 @@ class Slot:
         return f'<Slot {self.name} {self.child!r} {" ".join(flags)}>'
 
 
-def _shallow_copy(obj):
+def shallow_copy(obj):
     # copy.copy for a __slots__ object, without importing copy.  Both
     # copied classes (Plan, Slot) assign every slot in __init__, so each
     # attribute is simply present--no hasattr guard.
@@ -474,10 +476,10 @@ class OptionRule:
     is_flag = False
     consumes_operands = True    # False: presence is the whole story
 
-    def __init__(self, strings, name, converters, default):
+    def __init__(self, strings, name, value_converters, default):
         self.strings = strings
         self.name = name
-        self.converters = converters
+        self.converters = value_converters
         self.default = default
         self.explicit = False    # True when @app.option supplied the strings
         self.usage_name = None   # @app.parameter metavar override
@@ -518,7 +520,7 @@ class OptionRule:
         """
         if annotation is not inspect.Parameter.empty:
             annotation = dereference_annotated(annotation)
-            _refuse_bare_factory(annotation, f"option {name!r}")
+            refuse_bare_factory(annotation, f"option {name!r}")
             # list[T] and dict[K, V] are the modern sugar for the
             # accumulator and mapping MultiOptions--repeatable options
             # collecting into a list or a dict (one KEY=VALUE token each).
@@ -527,14 +529,14 @@ class OptionRule:
             # Rewrite the sugar to the MultiOption so each repeatable kind
             # has ONE mechanism (the fold path below), never two.
             _context = f"option {name!r}"
-            _origin = _generic_origin(annotation)
+            _origin = generic_origin(annotation)
             if _origin is list:
                 (_t,) = annotation.__args__
-                annotation = accumulator[_leaf_callable(_t, _context)]
+                annotation = converters.accumulator[leaf_callable(_t, _context)]
             elif _origin is dict:
                 _k, _v = annotation.__args__
-                annotation = mapping[_leaf_callable(_k, _context),
-                                     _leaf_callable(_v, _context)]
+                annotation = converters.mapping[leaf_callable(_k, _context),
+                                     leaf_callable(_v, _context)]
         context = f"option {name!r}"
 
         def finish(rule):
@@ -543,7 +545,7 @@ class OptionRule:
             rule.annotation = annotation
             return rule
 
-        if is_option(annotation):
+        if converters.is_option(annotation):
             child = build.under(overlay).method(annotation.option)
             return finish(Fold(strings, name, (annotation,), default, child))
 
@@ -565,12 +567,12 @@ class OptionRule:
                                present=not grammar_default))
 
         if (callable(annotation)
-                and not _is_leaf(annotation)
+                and not is_leaf(annotation)
                 and getattr(annotation, '__origin__', None) is None
                 and not hasattr(annotation, 'factory')
                 and annotation is not inspect.Parameter.empty
-                and _positional_arity(annotation) == 0
-                and _accepts_no_arguments(annotation)):
+                and positional_arity(annotation) == 0
+                and accepts_no_arguments(annotation)):
             # a zero-argument converter: a flag that produces a value
             # by calling it (v1: @app.option('direction', '--north',
             # annotation=north) where north() returns 'north')
@@ -578,22 +580,22 @@ class OptionRule:
 
         origin = None
         if annotation is not inspect.Parameter.empty:
-            origin = _generic_origin(annotation)
+            origin = generic_origin(annotation)
             if getattr(annotation, '__origin__', None) is tuple:
                 # a multi-operand value option that builds a tuple; same
                 # machinery as a multi-param converter, nothing to call
                 args = annotation.__args__
                 if Ellipsis in args:
-                    raise AppealConfigurationError(
+                    raise ConfigurationError(
                         f"{context}: {_r(annotation)}--variable-length "
                         f"tuples aren't in the grammar (use list[T] "
                         f"for a repeatable option)")
                 if not args or args == ((),):
-                    raise AppealConfigurationError(
+                    raise ConfigurationError(
                         f"{context}: {_r(annotation)} has no elements")
-                converters = (tuple,) + tuple(
-                    _leaf_callable(element, context) for element in args)
-                return finish(Value(strings, name, converters, default))
+                value_converters = (tuple,) + tuple(
+                    leaf_callable(element, context) for element in args)
+                return finish(Value(strings, name, value_converters, default))
 
         # list[T]/dict[K, V] were rewritten to accumulator/mapping up top,
         # so they never reach here as bare generics--the fold path handled
@@ -602,7 +604,7 @@ class OptionRule:
         if annotation is inspect.Parameter.empty:
             t = type(grammar_default)
             if t in _default_type_converters:
-                converters = (t,)
+                value_converters = (t,)
             elif (grammar_default is not None
                   and grammar_default is not inspect.Parameter.empty
                   and not isinstance(grammar_default,
@@ -614,8 +616,8 @@ class OptionRule:
                                         inspect.Parameter.empty, default,
                                         metavar, build, overlay)
             else:
-                converters = (str,)
-        elif (_is_option_group(annotation)
+                value_converters = (str,)
+        elif (is_option_group(annotation)
               or (callable(annotation) and annotation in build.decorations.flattened)):
             # a converter with its own grammar--optional parameters
             # and/or options: the option consumes the group's MINIMUM
@@ -630,16 +632,16 @@ class OptionRule:
             child = build.fresh(overlay).plan(annotation)
             return finish(GroupOption(strings, name, (annotation,), default,
                                       child))
-        elif _is_multiparam_converter(annotation):
+        elif is_multiparam_converter(annotation):
             # a converter with several parameters consumes several
             # operands (v1, probed): --where X Y.  All required--a
             # parameter with a default makes the converter a group.
             operand_converters, _ = inspect.signature(annotation).operand_converters(
                 context, f'{getattr(annotation, "__name__", "converter")}()')
-            converters = (annotation,) + operand_converters
+            value_converters = (annotation,) + operand_converters
         else:
-            converters = (_leaf_callable(annotation, context),)
-        return finish(Value(strings, name, converters, default))
+            value_converters = (leaf_callable(annotation, context),)
+        return finish(Value(strings, name, value_converters, default))
 
     def table_entry(self, windowed=False):
         """
@@ -743,8 +745,8 @@ class Fold(OptionRule):
     __slots__ = ('child',)
     kind = 'fold'
 
-    def __init__(self, strings, name, converters, default, child):
-        super().__init__(strings, name, converters, default)
+    def __init__(self, strings, name, value_converters, default, child):
+        super().__init__(strings, name, value_converters, default)
         self.child = child
 
     @property
@@ -785,8 +787,8 @@ class GroupOption(OptionRule):
     __slots__ = ('child',)
     kind = 'group'
 
-    def __init__(self, strings, name, converters, default, child):
-        super().__init__(strings, name, converters, default)
+    def __init__(self, strings, name, value_converters, default, child):
+        super().__init__(strings, name, value_converters, default)
         self.child = child
 
     @property
@@ -987,7 +989,7 @@ class Plan:
                     entries = ((parameter.name, (parameter.name,)),)
                 for name, path in entries:
                     if name in fields and fields[name] != path:
-                        raise AppealConfigurationError(
+                        raise ConfigurationError(
                             f"flattened mapping key {_r(name)} names both "
                             f"{_r('.'.join(fields[name]))} and {_r('.'.join(path))}")
                     fields[name] = path
@@ -1257,13 +1259,13 @@ class Plan:
         if (getattr(self.callable, 'completions', None) is not None
                 and self.count_terminals() == 1):
             return (self.callable,)
-        converters = []
+        value_converters = []
         for slot in self.slots:
             if isinstance(slot.child, Terminal):
-                converters.append(slot.child.converter)
+                value_converters.append(slot.child.converter)
             else:
-                converters.extend(slot.child.operand_converters)
-        return tuple(converters)
+                value_converters.extend(slot.child.operand_converters)
+        return tuple(value_converters)
 
 
     def greedy_body(self, remaining):
@@ -1358,7 +1360,7 @@ class Plan:
         else:
             ceiling = self.greedy_body(10 ** 9) + trailing
         (self.minimum, self.maximum, self.valid_counts,
-         self.unbounded_from) = _analyze_operand_counts(fill, ceiling, self.absorbs)
+         self.unbounded_from) = analyze_operand_counts(fill, ceiling, self.absorbs)
         self.check_option_reachability()
 
     def check_option_reachability(self):
@@ -1389,14 +1391,14 @@ class Plan:
                         # be shadowed silently).  The remedy is a remap by
                         # path.  A converter that consumes operands is a
                         # window, and its spelling is positional: fine.
-                        raise AppealConfigurationError(
+                        raise ConfigurationError(
                             f"option {_r(s)} is declared by {_r(self.name)} and by "
                             f"its converter {_r(child.name)} (through "
                             f"{_r(slot.name)}); remap one, e.g. "
                             f"@app.option({_r(slot.name + '.' + o.name)}, "
                             f"'--{slot.name}-{o.name.replace('_', '-')}')")
                     if s in claimed and claimed[s] != slot.name:
-                        raise AppealConfigurationError(
+                        raise ConfigurationError(
                             f"option {_r(s)} of {_r(claimed[s])} is unreachable: "
                             f"{_r(slot.name)} stomps on it (two zero-operand groups "
                             f"can't be told apart by position)")
@@ -1458,7 +1460,7 @@ class Plan:
         for slot in self.slots:
             child = slot.child
             if isinstance(child, Terminal):
-                if child.converter is verbatim:
+                if child.converter is converters.verbatim:
                     if slot.repeat:
                         return singles, total
                     singles.add(total)
@@ -1539,7 +1541,7 @@ class Plan:
         sites = self.count_sites()
         pairs = self.all_options()
         doomed = []
-        registrar = _PolicyRegistrar(app)
+        registrar = PolicyRegistrar(app)
         for owner, option in pairs:
             if option.explicit:
                 continue
@@ -1580,7 +1582,7 @@ class Plan:
         for s, entries in declared.items():
             owners = [id(owner) for owner, _ in entries]
             if len(set(owners)) != len(owners):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"option {_r(s)} is declared twice by one converter; "
                     f"no position can tell the declarations apart")
             windowed = [owner for owner, _ in entries
@@ -1588,7 +1590,7 @@ class Plan:
             total = sum(sites[id(owner)] for owner, _ in entries
                         if not owner.windowed)
             if windowed and (total or len(entries) > 1):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"option {_r(s)} is declared both by a `*args` group "
                     f"and elsewhere; that mix isn't in the grammar yet")
             if total <= 1:
@@ -1599,7 +1601,7 @@ class Plan:
             if len(grammars) > 1:
                 names = ' and '.join(sorted(
                     _r(owner.name) for owner, _ in entries))
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"option {_r(s)} is declared with different grammars "
                     f"by {names}; scoped options with differing "
                     f"grammars aren't in the grammar yet (the parser "
@@ -1628,7 +1630,7 @@ class Plan:
                         self.scoped_keys = frozenset(scoped)
         for owner, option in pairs:
             if not option.strings:
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"option {_r(option.name)} (of {_r(owner.name)}) has no option "
                     f"strings: its name is too short for a long option and its "
                     f"letter is already taken")
@@ -1667,10 +1669,10 @@ class Plan:
         Plan the build memo handed to more than one slot, so optionality
         promotion--which is context-specific--can't cross-contaminate.
         """
-        clone = _shallow_copy(self)
+        clone = shallow_copy(self)
         slots = []
         for s in self.slots:
-            ns = _shallow_copy(s)
+            ns = shallow_copy(s)
             if isinstance(ns.child, Plan):
                 ns.child = ns.child.clone()
             slots.append(ns)
@@ -1744,12 +1746,12 @@ class Plan:
         common case (and deliberate converter dedup) is untouched.
         """
         flag = [False]
-        self.promote(0, _PROMOTE_INF, False, flag)   # detect
+        self.promote(0, PROMOTE_INF, False, flag)   # detect
         if not flag[0]:
             return False
         self.unshare(set())
         flag = [False]
-        self.promote(0, _PROMOTE_INF, True, flag)    # apply
+        self.promote(0, PROMOTE_INF, True, flag)    # apply
         return flag[0]
 
     def reanalyze(self):
@@ -1774,7 +1776,7 @@ class Plan:
                 return
             where = escaped(getattr(converter, '__name__', repr(converter)))
             if not callable(completions):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{where}.completions must be callable "
                     f"(a (prefix) -> tuple of str), not "
                     f"{_r(completions)}")
@@ -1795,7 +1797,7 @@ class Plan:
                                if p.default is inspect.Parameter.empty)
                 fits = required <= 1 and (has_varargs or len(positional) >= 1)
                 if not fits:
-                    raise AppealConfigurationError(
+                    raise ConfigurationError(
                         f"{where}.completions must accept one positional "
                         f"argument (the prefix)")
 
@@ -1810,7 +1812,7 @@ class Plan:
             if (getattr(p.callable, 'completions', None) is not None
                     and terminal_count(p) != 1):
                 where = escaped(getattr(p.callable, '__name__', repr(p.callable)))
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{where}.completions: {where} consumes "
                     f"{terminal_count(p)} arguments, so its completions "
                     f"are ambiguous; put completions on the individual "
@@ -1865,25 +1867,25 @@ class Plan:
             if annotation is inspect.Parameter.empty:
                 return Terminal(str)
         annotation = dereference_annotated(annotation)
-        _refuse_bare_factory(annotation, f"parameter {parameter.name!r}")
+        refuse_bare_factory(annotation, f"parameter {parameter.name!r}")
         if (hasattr(annotation, 'recipe')
                 and not isinstance(annotation, type)):
             # a vocabulary product (validate(...), split(...)): a terminal,
             # so its ValueError becomes a polite UsageError via convert()
             return Terminal(annotation)
-        if is_option(annotation):
+        if converters.is_option(annotation):
             return OptionValuePlan(annotation, build)
         if getattr(annotation, '__origin__', None) is tuple:
             return TuplePlan(annotation, parameter.name, build)
-        if _generic_origin(annotation) is not None:
-            raise AppealConfigurationError(
+        if generic_origin(annotation) is not None:
+            raise ConfigurationError(
                 f"parameter {_r(parameter.name)}: {_r(annotation)} is only meaningful "
                 f"on an option (a keyword-only parameter with a default)")
         if not callable(annotation):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"parameter {_r(parameter.name)}: annotation {_r(annotation)} isn't callable")
-        if _is_leaf(annotation):
-            return Terminal(_leaf_converter(annotation))
+        if is_leaf(annotation):
+            return Terminal(leaf_converter(annotation))
         # a real converter: introspect it.  uninspectable callables
         # (some builtins, C functions) are treated as terminals.
         try:
@@ -1898,35 +1900,29 @@ class Plan:
         return build.plan(annotation)
 
 
-from . import (
-    AppealConfigurationError, Option, accumulator,
-    is_option, mapping, verbatim, boolean, escaped, _r,
-    )
-
-
 # THE LEAVES of the annotation tree (Larry, 2026-09-09, v1's list): these
 # take one operand string and are never introspected--their signatures
 # aren't their grammar (complex(real=0, imag=0) is one string, '3j').
 # Every other callable, class or function, argument or option, IS
 # introspected: its signature is its grammar.  (verbatim is a leaf the
 # engine knows by identity.)
-_blessed_leaves = {str, int, float, bool, complex, verbatim}
+blessed_leaves = {str, int, float, bool, complex, converters.verbatim}
 
 
-_PATHLIB_LEAVES = ('PurePath', 'PurePosixPath', 'PureWindowsPath',
+PATHLIB_LEAVES = ('PurePath', 'PurePosixPath', 'PureWindowsPath',
                    'Path', 'PosixPath', 'WindowsPath')
 
 
-def _leaf_converter(annotation):
+def leaf_converter(annotation):
     """
     The callable a leaf converts through: itself, except `bool`, whose
     constructor is truthiness--a boolean operand reads the boolean
     language instead (Larry, 2026-09-11).
     """
-    return boolean if annotation is bool else annotation
+    return converters.boolean if annotation is bool else annotation
 
 
-def _is_leaf(annotation):
+def is_leaf(annotation):
     """
     Is this annotation a leaf: the list above, or one of pathlib's
     six classes--exactly those, never a subclass (a subclass may add
@@ -1936,11 +1932,11 @@ def _is_leaf(annotation):
     never imported for this (it costs 7-9ms): if the user annotated
     with a Path class, it's in sys.modules already.
     """
-    if annotation in _blessed_leaves:
+    if annotation in blessed_leaves:
         return True
     pathlib = _sys.modules.get('pathlib')
     return pathlib is not None and any(
-        annotation is getattr(pathlib, name) for name in _PATHLIB_LEAVES)
+        annotation is getattr(pathlib, name) for name in PATHLIB_LEAVES)
 
 # the terminal converters we bless for annotation-free defaults
 _default_type_converters = {str, int, float}
@@ -1965,18 +1961,17 @@ def dereference_annotated(annotation):
         # 2026-09-10): Python's own spelling of "one of these"--the same
         # sys.modules probe, never an import of typing (3.5ms)
         if getattr(annotation, '__origin__', None) is typing.Literal:
-            from . import validate
-            return validate(*annotation.__args__)
+            return converters.validate(*annotation.__args__)
     # X | None (PEP 604 builtin unions, 3.10+): the None arm is for the
     # type checker--it's the default's type--and X is the converter.
     # Only the BUILTIN spelling; typing.Optional/typing.Union stay
     # unsupported, per the house typing stance.  A union of two real
     # types is refused by name: which converter would it be?
-    if _UnionType is not None and isinstance(annotation, _UnionType):
+    if UnionType is not None and isinstance(annotation, UnionType):
         arms = [a for a in annotation.__args__ if a is not type(None)]
         if len(arms) != 1:
-            from . import AppealConfigurationError
-            raise AppealConfigurationError(
+            from . import ConfigurationError
+            raise ConfigurationError(
                 f"annotation {_r(annotation)}: a union isn't a converter"
                 f"--only `X | None` is in the grammar (the None arm is "
                 f"for the type checker; X converts)")
@@ -1984,7 +1979,7 @@ def dereference_annotated(annotation):
     return annotation
 
 
-def _generic_origin(annotation):
+def generic_origin(annotation):
     "list[int] -> list, dict[str, int] -> dict, everything else -> None."
     origin = getattr(annotation, '__origin__', None)
     if origin in (list, dict):
@@ -1992,7 +1987,7 @@ def _generic_origin(annotation):
     return None
 
 
-def _is_option_group(annotation):
+def is_option_group(annotation):
     """
     Does this option converter have its own grammar--optional
     parameters, nested converters, or keyword-only options--rather
@@ -2000,7 +1995,7 @@ def _is_option_group(annotation):
     """
     if not callable(annotation):
         return False
-    if _is_leaf(annotation):
+    if is_leaf(annotation):
         return False
     if getattr(annotation, '__origin__', None) is not None:
         return False
@@ -2023,32 +2018,32 @@ def _is_option_group(annotation):
             annotation_ = p.annotation
             if annotation_ is not inspect.Parameter.empty:
                 annotation_ = dereference_annotated(annotation_)
-                if is_option(annotation_):
+                if converters.is_option(annotation_):
                     return True
                 if (callable(annotation_)
-                        and not _is_leaf(annotation_)
+                        and not is_leaf(annotation_)
                         and not hasattr(annotation_, 'recipe')
                         and getattr(annotation_, '__origin__', None) is None
-                        and _positional_arity(annotation_) > 0):
+                        and positional_arity(annotation_) > 0):
                     return True
     return False
 
 
-def _is_multiparam_converter(annotation):
+def is_multiparam_converter(annotation):
     "A plain converter whose signature consumes several operands?"
     if not callable(annotation):
         return False
-    if _is_leaf(annotation):
+    if is_leaf(annotation):
         return False
     if getattr(annotation, '__origin__', None) is not None:
         return False
-    if is_option(annotation):
+    if converters.is_option(annotation):
         return False   # pragma: no cover -- Option classes take the fold
                        # branch before the only caller asks about arity
-    return _positional_arity(annotation) > 1
+    return positional_arity(annotation) > 1
 
 
-def _accepts_no_arguments(fn):
+def accepts_no_arguments(fn):
     "Callable with no parameters at all (a value-producing flag)?"
     try:
         signature = inspect.signature(fn)
@@ -2059,7 +2054,7 @@ def _accepts_no_arguments(fn):
     return not signature.parameters
 
 
-def _positional_arity(callable):
+def positional_arity(callable):
     "Required positional parameter count; 1 if uninspectable."
     try:
         signature = inspect.signature(callable)
@@ -2072,15 +2067,15 @@ def _positional_arity(callable):
         and p.default is inspect.Parameter.empty)
 
 
-def _refuse_bare_factory(annotation, context):
+def refuse_bare_factory(annotation, context):
     factory = getattr(annotation, 'factory', None)
     if factory:
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{context}: {escaped(annotation.__name__)} is a converter factory; "
             f"call it first, e.g. {escaped(factory)}")
 
 
-def _leaf_callable(annotation, context):
+def leaf_callable(annotation, context):
     """
     A converter position that (so far) only accepts terminals:
     blessed types, or callables taking one operand.  A
@@ -2091,16 +2086,16 @@ def _leaf_callable(annotation, context):
     contract--"Appeal only ever uses the *last* value"--everywhere.
     """
     annotation = dereference_annotated(annotation)
-    _refuse_bare_factory(annotation, context)
+    refuse_bare_factory(annotation, context)
     if getattr(annotation, '__origin__', None) is not None:
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{context}: {_r(annotation)} isn't usable here (generic "
             f"annotations are only meaningful directly on a parameter)")
     if not callable(annotation):
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{context}: {_r(annotation)} isn't callable")
-    if _is_leaf(annotation):
-        return _leaf_converter(annotation)
+    if is_leaf(annotation):
+        return leaf_converter(annotation)
     try:
         signature = inspect.signature(annotation)
     except (ValueError, TypeError):
@@ -2112,7 +2107,7 @@ def _leaf_callable(annotation, context):
         and p.default is inspect.Parameter.empty
         ]
     if len(positional) > 1:
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{context}: converter {_r(getattr(annotation, '__name__', annotation))} "
             f"takes {len(positional)} required arguments; multi-parameter "
             f"converters aren't supported here yet")
@@ -2166,7 +2161,7 @@ def default_options(app, callable, name):
     default_short_option(app, callable, name)
 
 
-class _PolicyRegistrar:
+class PolicyRegistrar:
     """
     The `app` a default_options policy is handed: .option()
     records into THIS build (nothing persists onto callables, so
@@ -2183,7 +2178,7 @@ class _PolicyRegistrar:
                default=inspect.Parameter.empty):
         if (annotation is not inspect.Parameter.empty
                 or default is not inspect.Parameter.empty):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 "a default_options policy registers option "
                 "STRINGS; annotation=/default= overrides belong "
                 "to an explicit @app.option declaration")
@@ -2207,14 +2202,14 @@ class _PolicyRegistrar:
         return getattr(self._app, attr)
 
 
-def _is_repeat_group(annotation):
+def is_repeat_group(annotation):
     """
     Should this *args converter be a per-instance GROUP (multiple
     operands and/or its own options) rather than a simple terminal?
     """
     if not callable(annotation):
         return False
-    if _is_leaf(annotation):
+    if is_leaf(annotation):
         return False
     if (hasattr(annotation, 'recipe')
             and not isinstance(annotation, type)):
@@ -2244,7 +2239,7 @@ def _is_repeat_group(annotation):
                       inspect.Parameter.POSITIONAL_OR_KEYWORD)) >= 1
 
 
-def _option_strings(name):
+def option_strings(name):
     """
     dry_run -> ('--dry-run',).  A one-character name gets no long
     option (v1, probed: '--n' is unknown; 'n' has only '-n', which
@@ -2262,7 +2257,7 @@ def validate_option_string(s):
           and (((len(s) == 2) and s[1].isalnum())
                or ((len(s) >= 4) and s.startswith('--'))))
     if not ok:
-        raise AppealConfigurationError(f"{_r(s)} is not a legal option string")
+        raise ConfigurationError(f"{_r(s)} is not a legal option string")
     return s
 
 
@@ -2316,7 +2311,7 @@ class Decorations:
 
     def add_usage(self, callable, parameter_name, usage):
         if not (isinstance(usage, str) and usage):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"@parameter for {_r(parameter_name)}: usage must be "
                 f"a nonempty string")
         names = self.parameter_usage.setdefault(callable, {})
@@ -2327,7 +2322,7 @@ class Decorations:
         # for the converter behind one of its parameters, read exactly
         # as that converter's own would be
         if not isinstance(doc, str):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"doc= for {_r(parameter_name)}: must be a string")
         docs = self.parameter_doc.setdefault(callable, {})
         docs[parameter_name] = doc
@@ -2342,7 +2337,7 @@ class Decorations:
         return dict(self.parameter_usage.get(callable) or {})
 
 
-def _refuse_aimed_past(where, param, child, aimed):
+def refuse_aimed_past(where, param, child, aimed):
     """
     A dotted path from `where` reached past its parameter `param`
     (`copy.src`).  Refused when there is nothing there to reach: the
@@ -2354,20 +2349,20 @@ def _refuse_aimed_past(where, param, child, aimed):
         return
     paths = ', '.join(_r(f'{param}.{rest}') for rest in aimed)
     if child is None or isinstance(child, Terminal):
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{_r(where)}: {paths} reaches nothing--{_r(param)} takes no "
             f"converter with parameters")
     if (child.sole_terminal_slot() is not None
             and any('usage' in said for said in aimed.values())):
         renamed = ', '.join(_r(f'{param}.{rest}') for rest, said
                             in aimed.items() if 'usage' in said)
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             f"{_r(where)}: renaming {renamed} names nothing on the page: "
             f"{_r(param)} stands for that one word, and names it; rename "
             f"{_r(param)} instead")
 
 
-def _suggest_paths(slots, options, names):
+def suggest_paths(slots, options, names):
     "' (did you mean 'copy.src'?)' when a deeper parameter has that name."
     found = []
     def search(plan, prefix):
@@ -2431,7 +2426,7 @@ class Build:
         if callable in self.stack:
             cycle = ' -> '.join(escaped(getattr(c, '__name__', repr(c)))
                                 for c in self.stack)
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"converter cycle: {cycle} -> "
                 f"{escaped(getattr(callable, '__name__', repr(callable)))}")
         return Build(self.decorations, self.default_options, self.app,
@@ -2494,16 +2489,16 @@ class SignaturePlan(Plan):
         if name is None:
             name = getattr(callable, '__name__', None)
             if not name:
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"can't determine a name for {_r(callable)}")
-        if _is_coroutine_function(callable):
+        if is_coroutine_function(callable):
             # refused, never run for them (Larry, 2026-09-10): choosing
             # an event loop is magic, and breaks inside a running one.
             # Called, it would return an unawaited coroutine and the
             # command would silently do nothing.
             fn = getattr(getattr(callable, '__func__', callable),
                          '__name__', name)
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"{_r(fn)} is a coroutine function; wrap it in a plain "
                 f"function that calls asyncio.run()")
         build = build.within(callable)
@@ -2582,7 +2577,7 @@ class SignaturePlan(Plan):
             if (parameter.name.startswith('_')
                     and not (kind is inspect.Parameter.KEYWORD_ONLY
                              and has_default)):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{_r(parameter.name)}: the \"ignore me\" leading "
                     f"underscore on a parameter name is only allowed for "
                     f"keyword-only parameters with default values")
@@ -2591,11 +2586,11 @@ class SignaturePlan(Plan):
                         inspect.Parameter.POSITIONAL_OR_KEYWORD):
                 aimed = below.pop(parameter.name, None)
                 child = self.child_for(parameter, build, aimed)
-                _refuse_aimed_past(name, parameter.name, child, aimed)
+                refuse_aimed_past(name, parameter.name, child, aimed)
                 renamed = parameter.name in usage_names
                 if renamed and not isinstance(child, Terminal) \
                         and child.sole_terminal_slot() is None:
-                    raise AppealConfigurationError(
+                    raise ConfigurationError(
                         f"{_r(name)}: @argument renames {_r(parameter.name)}, "
                         f"which stands for {child.count_terminals()} words "
                         f"on the command line and so names nothing; "
@@ -2616,8 +2611,8 @@ class SignaturePlan(Plan):
                     child = Terminal(str)
                 else:
                     annotation = dereference_annotated(annotation)
-                    if is_option(annotation):
-                        raise AppealConfigurationError(
+                    if converters.is_option(annotation):
+                        raise ConfigurationError(
                             f"{context}: {escaped(annotation.__name__)} is an Option "
                             f"class; those are only meaningful on options")
                     if getattr(annotation, '__origin__', None) is tuple:
@@ -2629,9 +2624,9 @@ class SignaturePlan(Plan):
                         # and nested-tuple elements ride the ordinary child
                         # logic and just work.
                         child = TuplePlan(annotation, parameter.name, build)
-                    elif _is_repeat_group(annotation):
+                    elif is_repeat_group(annotation):
                         if not top:
-                            raise AppealConfigurationError(
+                            raise ConfigurationError(
                                 f"converter {_r(name)}: {context} takes a "
                                 f"multi-parameter converter; windowed "
                                 f"groups on `*args` inside a converter "
@@ -2639,8 +2634,8 @@ class SignaturePlan(Plan):
                         child = WindowPlan(annotation, context,
                                            build.under(below.get(parameter.name)))
                     else:
-                        child = Terminal(_leaf_callable(annotation, context))
-                _refuse_aimed_past(name, parameter.name, child,
+                        child = Terminal(leaf_callable(annotation, context))
+                refuse_aimed_past(name, parameter.name, child,
                                    below.pop(parameter.name, None))
                 slots.append(Slot(
                     parameter.name,
@@ -2669,11 +2664,11 @@ class SignaturePlan(Plan):
                 aimed = below.pop(parameter.name, None)
                 if declarations is None:
                     rule = OptionRule.build(
-                        parameter.name, _option_strings(parameter.name),
+                        parameter.name, option_strings(parameter.name),
                         False, annotation, grammar_default, default, metavar,
                         build, aimed)
                     rule.required = not has_default
-                    _refuse_aimed_past(name, parameter.name, rule.child, aimed)
+                    refuse_aimed_past(name, parameter.name, rule.child, aimed)
                     options.append(rule)
                     continue
                 # @app.option maps STRINGS (ruled 2026-07-25, Larry's
@@ -2702,7 +2697,7 @@ class SignaturePlan(Plan):
                         decl_annotation, decl_default,
                         default, metavar, build, aimed)
                     rule.required = not has_default
-                    _refuse_aimed_past(name, parameter.name, rule.child, aimed)
+                    refuse_aimed_past(name, parameter.name, rule.child, aimed)
                     if declaration['config'] is not None:
                         rule.config_key = declaration['config']
                     rule.restriction = declaration['restriction']
@@ -2724,7 +2719,7 @@ class SignaturePlan(Plan):
                 metavar = usage_names.pop(extra_name, None)
                 for declaration in overrides.pop(extra_name):
                     if not declaration['strings']:
-                        raise AppealConfigurationError(
+                        raise ConfigurationError(
                             f"@option for {_r(extra_name)}: no option "
                             f"strings, and no parameter to unmap--"
                             f"a `**kwargs`-delivered option IS its "
@@ -2741,19 +2736,19 @@ class SignaturePlan(Plan):
 
         if usage_names:
             leftover = ', '.join(_r(n) for n in usage_names)
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"{_r(name)}: @argument names parameter(s) {leftover}, "
                 f"which {_r(name)} doesn't have"
-                f"{_suggest_paths(slots, options, usage_names)}")
+                f"{suggest_paths(slots, options, usage_names)}")
         if below:
             leftover = ', '.join(_r(n) for n in below)
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"{_r(name)}: a dotted path starts at parameter(s) "
                 f"{leftover}, which {_r(name)} doesn't have"
-                f"{_suggest_paths(slots, options, below)}")
+                f"{suggest_paths(slots, options, below)}")
         if overrides:
             leftover = ', '.join(_r(n) for n in overrides)
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"{_r(name)}: @option names parameter(s) {leftover}, which "
                 f"aren't keyword-only-with-default parameters of {_r(name)}--"
                 f"and there's no `**kwargs` to deliver them into (v1's rule: "
@@ -2782,10 +2777,10 @@ class SignaturePlan(Plan):
         names = {s.name for s in slots} | {o.name for o in options}
         for param in doc_overrides:
             if param not in names:
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{_r(name)}: doc= names parameter {_r(param)}, which "
                     f"{_r(name)} doesn't have"
-                    f"{_suggest_paths(slots, options, [param])}")
+                    f"{suggest_paths(slots, options, [param])}")
         self.doc_overrides = doc_overrides
         # which of those a level ABOVE said (the merge refuses an entry
         # from that level for the same parameter: documented twice)
@@ -2900,12 +2895,12 @@ class WindowPlan(SignaturePlan):
         super().__init__(callable, build.fresh(build.overlay))
         for slot in self.slots:
             if not isinstance(slot.child, Terminal):
-                raise AppealConfigurationError(
+                raise ConfigurationError(
                     f"{context}: converter {_r(slot.child.name)} on "
                     f"{_r(slot.name)} inside a `*args` group awaits the "
                     f"streaming driver")
         if not self.maximum:
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"{context}: a `*args` converter group must be able to "
                 f"consume at least one argument per instance")
 
@@ -2948,12 +2943,12 @@ class TuplePlan(IterablePlan):
     def __init__(self, annotation, parameter_name, build):
         args = getattr(annotation, '__args__', ())
         if Ellipsis in args:
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"parameter {_r(parameter_name)}: {_r(annotation)}--variable-"
                 f"length tuples aren't in the grammar (use `*args` for "
                 f"zero-or-more)")
         if not args or args == ((),):
-            raise AppealConfigurationError(
+            raise ConfigurationError(
                 f"parameter {_r(parameter_name)}: {_r(annotation)} has no elements")
         slots = []
         for index, element in enumerate(args):
@@ -3029,7 +3024,7 @@ def strip_first_argument_from_signature(signature):
     "v1 utility: the signature minus its first parameter."
     parameters = list(signature.parameters.values())
     if not parameters:
-        raise AppealConfigurationError(
+        raise ConfigurationError(
             "signature has no parameters to strip")
     return signature.replace(parameters=parameters[1:])
 
@@ -3042,4 +3037,90 @@ def strip_self_from_signature(signature):
     return signature
 
 
-_PROMOTE_INF = 1 << 29
+PROMOTE_INF = 1 << 29
+
+
+def stamp_decoration(plan, entry):
+    "Stamp the operand-placeholder shape onto a plan tree (see _build)."
+    plan.decoration = entry
+    for s in plan.slots:
+        if not isinstance(s.child, Terminal):
+            stamp_decoration(s.child, entry)
+    for o in plan.options:
+        if o.child is not None:
+            stamp_decoration(o.child, entry)
+
+
+def promote_before_required(plans, lowest):
+    """
+    The head's precommands are one linear run for arity (Larry,
+    2026-09-22): a required operand in a later precommand promotes
+    every optional operand before it, across the eras, exactly as a
+    required operand promotes a converter group's defaults ahead of it
+    within one signature.  `first(a, b=None)` then `second(c, d=None)`
+    reads `<A> <B> <C> [<D>]`--b can't be skipped, c must be filled--
+    and `pp 1` is missing b, not c.  `lowest` is what follows the run:
+    0 when a required <COMMAND> does (the set's default isn't a valid
+    way to run the program), so every optional operand is promoted;
+    unbounded when nothing required follows.  Right to left, each
+    era's shallowest required optionality carries into the era before
+    it; a plan that moves is un-shared (its converter subtrees may be
+    memoized) and re-analyzed.
+    """
+    for plan in reversed(plans):
+        flag = [False]
+        returned = plan.promote(0, lowest, False, flag)     # detect
+        if flag[0]:
+            plan.unshare(set())
+            plan.promote(0, lowest, True, [False])          # apply
+            plan.reanalyze()
+        lowest = returned
+
+
+def merge_era_options(plans):
+    """
+    One owner per option string across the whole head: the precommand
+    eras share their options with each other (`foo -q --version` works
+    no matter which precommand maps which), and a string two eras both
+    owned would bind by position--refused (Larry, 2026-09-03; the rule
+    outlives the merged era).  A string
+    the user WROTE twice--a long (from a parameter name) or an explicit
+    @app.option claim--in two precommands is a build error naming both.
+    An AUTO-proposed short yields instead: explicit claims trump it,
+    and among autos the first-declared era keeps the letter and later
+    ones simply go without--the same rule the letters already follow
+    inside one plan.
+    """
+    written = {}                        # string the user wrote -> plan
+    autos = []                          # (plan, option, short), era order
+    for plan in plans:
+        seen = set()
+        for owner, option in plan.all_options():
+            if id(option) in seen:
+                # a shared rule revisited (all_options dedupes plans,
+                # but belt and braces--the frontend twin's rule)
+                continue   # pragma: no cover
+            seen.add(id(option))
+            auto = () if option.explicit else option.auto_shorts
+            for s in tuple(option.strings):
+                if s in auto:
+                    autos.append((plan, option, s))
+                    continue
+                prior = written.get(s)
+                if prior is None:
+                    written[s] = plan
+                    continue
+                if prior is plan:       # scoped within one era: ruled there
+                    continue
+                raise ConfigurationError(
+                    f"option {_r(s)} is declared by two precommands "
+                    f"({_r(prior.name)} and {_r(plan.name)}); an option string "
+                    f"needs one owner across the precommands")
+    claimed = dict(written)
+    for plan, option, s in autos:
+        prior = claimed.get(s)
+        if prior is None or prior is plan:
+            claimed[s] = plan
+            continue
+        option.strings = tuple(t for t in option.strings if t != s)
+    return plans

@@ -20,6 +20,7 @@
 # back.  (This module was briefly folded into mcp.py; split back out
 # 2026-09-03--the machinery is generic, MCP is one consumer.)
 
+from . import frontend
 import inspect as _inspect
 
 # the schema versions this module can render.  APPEAL versions are
@@ -30,9 +31,7 @@ import inspect as _inspect
 _APPEAL_VERSIONS = ('1.0',)
 _MCP_VERSIONS = ('2024-11-05',)
 
-from .frontend import build_plan
 from .presentation import parse_docstring
-from .frontend import Terminal, NO_DEFAULT, Plan
 
 
 def _converter_name(converter):
@@ -41,8 +40,7 @@ def _converter_name(converter):
 
 def _default(value):
     "Defaults appear in the schema only when JSON can carry them."
-    from .frontend import empty
-    if value is NO_DEFAULT or value is empty:
+    if value is frontend.NO_DEFAULT or value is frontend.empty:
         return None
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
@@ -103,7 +101,7 @@ def _slot_schema(slot, docs):
     }
     if slot.usage_name and slot.usage_name != slot.name:
         entry['usage'] = slot.usage_name
-    if isinstance(slot.child, Terminal):
+    if isinstance(slot.child, frontend.Terminal):
         entry['converter'] = _converter_name(slot.child.converter)
     else:
         entry['group'] = _plan_schema(slot.child)
@@ -155,14 +153,13 @@ def describe(callable):
     twin of --help; pairs with read_mapping() to run the command
     from a JSON object.
     """
-    plan = callable if isinstance(callable, Plan) else build_plan(callable)
+    plan = callable if isinstance(callable, frontend.Plan) else frontend.build_plan(callable)
     return _plan_schema(plan)
 
 
 def describe_head(node):
     "Describe every head era, whether or not a command set follows."
     from big.stylesheet import strip_styles
-    from .frontend import analyze_head_counts
     plans = node._head_plans()
     if not plans:
         return None
@@ -173,7 +170,7 @@ def describe_head(node):
     head['usage'] = strip_styles(' '.join(node._head_usage_units()))
     head['operands'] = [o for part in parts for o in part['operands']]
     head['options'] = [o for part in parts for o in part['options']]
-    head['operand_counts'] = _operand_counts(*analyze_head_counts(plans))
+    head['operand_counts'] = _operand_counts(*frontend.analyze_head_counts(plans))
     return head
 
 

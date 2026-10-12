@@ -20,18 +20,13 @@
 # places a converter's fields at its parent's level; input shape is never
 # guessed from whichever keys happen to be present.
 
+from . import backend, converters, frontend
 from collections.abc import Mapping, Sequence
 
-from .frontend import build_plan, _PATHLIB_LEAVES
-from .frontend import Terminal, NO_DEFAULT, Plan, Nullary, Value, Slot, Fold, OptionValuePlan
-from .converters import boolean, Validator
-from .backend import Invocation, DeferredValue, _Fold, _FoldOccurrence
-from . import (
-    AppealConfigurationError, AppealDataError, is_option, _r, escaped,
-    )
+from . import AppealConfigurationError, AppealDataError, _r, escaped
 
 
-class ConfigValue(DeferredValue):
+class ConfigValue(backend.DeferredValue):
     "A typed config assignment, converted only if it survives argv overlay."
 
     def __init__(self, target, raw, path, strict):
@@ -46,7 +41,7 @@ class ConfigValue(DeferredValue):
             return
         target = self.target
         try:
-            if isinstance(target, Slot):
+            if isinstance(target, frontend.Slot):
                 reader = _Reader(self.strict)
                 value = reader.operand(target.child, self.raw, self.path, False)
                 self.value = value()
@@ -102,7 +97,7 @@ def _path_classes():
     pathlib = sys.modules.get('pathlib')
     if pathlib is None:
         return ()
-    return tuple(getattr(pathlib, name) for name in _PATHLIB_LEAVES)
+    return tuple(getattr(pathlib, name) for name in frontend.PATHLIB_LEAVES)
 
 
 def _wrong_type(label, value, path):
@@ -124,12 +119,12 @@ def _convert(converter, value, path, text=False):
     row of text (read_iterable, read_csv), where a boolean is spelled
     in the boolean language; from a mapping it's a bool constant.
     """
-    if converter is bool or converter is boolean:
+    if converter is bool or converter is converters.boolean:
         if isinstance(value, bool):
             return value
         if text and isinstance(value, str):
             try:
-                return boolean(value)
+                return converters.boolean(value)
             except ValueError as e:
                 _fail(f"can't convert {value!r}, {e}", path)
         _not_a_constant(value, path)
@@ -152,7 +147,7 @@ def _convert(converter, value, path, text=False):
                 _wrong_type(label, value, path)
             return converter(value)
     try:
-        if isinstance(converter, Validator):
+        if isinstance(converter, converters.Validator):
             value = _convert(converter.converter, value, path, text)
             return converter.validate(value)
         return converter(value)
@@ -168,9 +163,9 @@ def _atomic_option_value(o, value, path, text=False):
     assert o.child is None
     if o.is_flag:
         return _read_bool(value, path)
-    if isinstance(o, Nullary):
+    if isinstance(o, frontend.Nullary):
         return o.converters[0]() if _read_bool(value, path) else o.default
-    if isinstance(o, Value):
+    if isinstance(o, frontend.Value):
         if len(o.converters) == 1:
             return _convert(o.converters[0], value, path, text)
         if not _is_sequence(value) or len(value) != len(o.converters) - 1:
@@ -191,7 +186,7 @@ def _mapping_option_value(cls, value, path, text):
             for k, v in value.items()}
 
 
-class _InputValue(DeferredValue):
+class _InputValue(backend.DeferredValue):
     """A supplied leaf or atomic option, not yet converted.
 
     Keeping its conversion arguments here lets the reader check the entire
@@ -231,15 +226,15 @@ class _Reader:
         _fail(f"expected a mapping or a sequence, got {value!r}", path)
 
     def operand(self, child, value, path, text):
-        if isinstance(child, Terminal):
+        if isinstance(child, frontend.Terminal):
             return _InputValue(_convert, child.converter, value, path, text)
-        if isinstance(child, OptionValuePlan):
+        if isinstance(child, frontend.OptionValuePlan):
             data = value if _is_sequence(value) else [value]
             return self.fold(child.factory, child, data, None, path, text)
         return self.child(child, value, path, text)
 
     def option(self, rule, value, path, text=False):
-        if isinstance(rule, Fold):
+        if isinstance(rule, frontend.Fold):
             cls = rule.converters[0]
             if getattr(cls, 'mapping', False):
                 return _InputValue(_mapping_option_value, cls, value, path, text)
@@ -256,9 +251,9 @@ class _Reader:
         "Read occurrences using the same recursive call builder as other input."
         if not _is_sequence(data):
             _fail(f"expected a sequence of occurrences, got {data!r}", path)
-        fold = _Fold(cls, default, path)
+        fold = backend.Fold(cls, default, path)
         single_slot = len(plan.slots) == 1
-        nested_option = single_slot and isinstance(plan.slots[0].child, OptionValuePlan)
+        nested_option = single_slot and isinstance(plan.slots[0].child, frontend.OptionValuePlan)
         for index, value in enumerate(data):
             here = f'{path}[{index}]'
             is_mapping = isinstance(value, Mapping)
@@ -271,7 +266,7 @@ class _Reader:
             else:
                 invocation = self.child(plan, value, here, text)
             invocation.prepare()
-            _FoldOccurrence(fold, invocation)
+            backend.FoldOccurrence(fold, invocation)
         return fold
 
     def mapping(self, plan, mapping, path='', text=False, boundary=True):
@@ -284,7 +279,7 @@ class _Reader:
             for key in mapping:
                 if key not in fields:
                     _fail(f"unrecognized key {key!r}", path)
-        invocation = Invocation(plan)
+        invocation = backend.Invocation(plan)
         for slot in plan.slots:
             here = _sub(path, slot.name)
             child = slot.child
@@ -294,18 +289,18 @@ class _Reader:
                     _fail(f"expected a sequence, got {value!r}", here)
                 invocation[slot.name] = [
                     self.operand(child, item, here, text) for item in value]
-            elif isinstance(child, Plan) and child.flattened:
-                if (slot.default is NO_DEFAULT
+            elif isinstance(child, frontend.Plan) and child.flattened:
+                if (slot.default is frontend.NO_DEFAULT
                         or child.mapping_fields.keys() & mapping.keys()):
                     invocation[slot.name] = self.mapping(
                         child, mapping, path, text, boundary=False)
             elif slot.name in mapping:
                 invocation[slot.name] = self.operand(
                     child, mapping[slot.name], here, text)
-            elif isinstance(child, Terminal):
-                if slot.default is NO_DEFAULT:
+            elif isinstance(child, frontend.Terminal):
+                if slot.default is frontend.NO_DEFAULT:
                     _fail(f"required key {slot.name!r} is missing", path)
-            elif slot.default is NO_DEFAULT:
+            elif slot.default is frontend.NO_DEFAULT:
                 # Invocation supplies missing required descendants at prepare.
                 invocation.child(slot.name)
 
@@ -329,7 +324,7 @@ class _Reader:
         reserved = items[split:] if trailing else []
         body = items[:split] if trailing else items
 
-        invocation = Invocation(plan)
+        invocation = backend.Invocation(plan)
         offset = 0
         for index, slot in enumerate(slots):
             here = _sub(path, slot.name)
@@ -366,7 +361,7 @@ def _read_fold(cls, data, strict, text=False, decorations=None):
     Read a sequence of occurrences through the normal method Plan.
     Option renders its last object; MultiOption renders its shared object once.
     """
-    plan = build_plan(cls.option, name=cls.__name__, method_of=cls.__name__,
+    plan = frontend.build_plan(cls.option, name=cls.__name__, method_of=cls.__name__,
                       decorations=decorations)
     reader = _Reader(strict)
     fold = reader.fold(cls, plan, data, None, cls.__name__, text)
@@ -389,9 +384,9 @@ def read_mapping(callable, mapping, *, strict=True):
     An Option subclass folds: it reads
     a sequence of occurrences, option() per element.
     """
-    if is_option(callable):
+    if converters.is_option(callable):
         return _read_fold(callable, mapping, strict)
-    plan = callable if isinstance(callable, Plan) else build_plan(callable)
+    plan = callable if isinstance(callable, frontend.Plan) else frontend.build_plan(callable)
     if not isinstance(mapping, Mapping):
         raise AppealDataError(
             f"read_mapping needs a mapping, got {escaped(type(mapping).__name__)}")
@@ -426,7 +421,7 @@ def read_iterable(callable, iterable, *, strict=True):
     be position-fed and are configuration errors (v1's corpus).
     strict= governs nested mappings inside rows, as in read_mapping.
     """
-    plan = callable if isinstance(callable, Plan) else build_plan(callable)
+    plan = callable if isinstance(callable, frontend.Plan) else frontend.build_plan(callable)
     _reject_unfeedable(plan)
     reader = _Reader(strict)
     results = []
@@ -450,7 +445,7 @@ def read_csv(callable, reader, *, first_row_map=None, strict=True):
     more values than headings. Each row is checked as it is processed;
     earlier calls are not undone if a later row fails.
     """
-    plan = callable if isinstance(callable, Plan) else build_plan(callable)
+    plan = callable if isinstance(callable, frontend.Plan) else frontend.build_plan(callable)
     rows = iter(reader)
     try:
         headings = next(rows)

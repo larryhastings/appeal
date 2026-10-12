@@ -15,11 +15,10 @@
 # converter, so it can't offer values a converter would compute; for an
 # operand it stands down and the shell's file completion takes over.
 
+from . import backend, frontend
 import os
 import sys
-from .backend import parse_short_options, is_option_token
 from . import AppealConfigurationError, UsageError, _r, escaped
-from .frontend import Terminal
 
 
 _BASH_COMPLETION_SCRIPT = """\
@@ -109,13 +108,13 @@ def completion_table(plan):
     def terminal_count(p):
         n = 0
         for s in p.slots:
-            n += 1 if isinstance(s.child, Terminal) else terminal_count(s.child)
+            n += 1 if isinstance(s.child, frontend.Terminal) else terminal_count(s.child)
         return n
 
     def walk(p):
         for s in p.slots:
             child = s.child
-            if isinstance(child, Terminal):
+            if isinstance(child, frontend.Terminal):
                 if s.repeat:
                     repeat[0] = child.converter
                 else:
@@ -302,7 +301,7 @@ def _completion_scan(options, words, maximum=None, boundary=None,
             continue
         if (force_positional or operands in singles
                 or (run is not None and operands >= run)
-                or not is_option_token(word, get_classifiers)):
+                or not backend.is_option_token(word, get_classifiers)):
             # the scanner's own rule: a lone '-', and a negative number
             # that isn't a short bundle, are operands (Astra R11)
             if maximum is not None and operands >= maximum:
@@ -329,7 +328,7 @@ def _completion_scan(options, words, maximum=None, boundary=None,
         # the parse.  A bad token (unknown char, misplaced multi-value
         # option) gets no opinion at all--completion never raises.
         try:
-            carved = list(parse_short_options(word, (flag, oparg, opargs)))
+            carved = list(backend.parse_short_options(word, (flag, oparg, opargs)))
         except UsageError:
             continue
         for option, arg in carved:
@@ -374,9 +373,9 @@ def _value_candidates(converter, prefix):
 
 def _pending_candidates(table, pending, prefix):
     key, nargs, remaining = pending
-    converters = table['values'].get(key) or ()
+    value_converters = table['values'].get(key) or ()
     index = nargs - remaining
-    converter = converters[index] if index < len(converters) else None
+    converter = value_converters[index] if index < len(value_converters) else None
     return _value_candidates(converter, prefix)
 
 

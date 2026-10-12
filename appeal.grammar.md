@@ -988,7 +988,7 @@ mid-run is the caller's problem, per-run per Processor--the
 app-server case).
 
 Delivery: `_config_vet` walks the mapping alongside the plan in pass
-1, resolving input to a `_ConfigSection` tree. Each section retains its
+1, resolving input to a `backend.ConfigSection` tree. Each section retains its
 leaf assignments and its explicitly supplied child sections, including empty
 ones. Before argv scanning, `_config_apply` opens those calls in the Invocation
 tree and installs deferred config values. Argv populates the same tree;

@@ -44,6 +44,7 @@ import tempfile
 
 from big.stylesheet import strip_styles
 
+from appeal import backend, frontend
 import appeal
 from appeal import (
     Appeal, AppealConfigurationError, AppealDataError, AppealError,
@@ -2025,10 +2026,9 @@ def test_options_repeat_semantics():
     # ...and across DIFFERENT strings sharing a parameter, in true
     # command-line order (v1's mutually-exclusive idiom relaxed:
     # --north --south is south, like argparse with a shared dest)
-    from appeal import Decorations
     def go(*, direction='north'):
         return direction
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(go, 'direction', ('--north',),
                  annotation=lambda: 'north')
     d.add_option(go, 'direction', ('--south',),
@@ -2099,10 +2099,9 @@ def test_repeated_options_match_the_ecosystem():
     # zero-arg converters via four @app.option declarations.
     # 0.6.4 allowed exactly one and errored on any repeat (same or
     # different); 1.0 relaxed to last-wins, like a shared dest.
-    from appeal import Decorations
     def compass(*, direction='here'):
         return direction
-    d = Decorations()
+    d = frontend.Decorations()
     for word in ('north', 'south', 'east', 'west'):
         d.add_option(compass, 'direction', ('--' + word,),
                      annotation=(lambda w=word: (lambda: w))())
@@ -2461,12 +2460,11 @@ def run_both(command, argv, decorations=None):
     decorations: the app-side @option/@parameter registry.
     """
     import appeal
-    from appeal.backend import build_converters
     plan = build_plan(command, decorations=decorations)
     word = plan.name.replace('_', '-')
-    cls = build_converters([plan])[plan.key]
+    cls = backend.build_converters([plan])[plan.key]
     try:
-        return ('ok', appeal.execute({word: cls}, [word] + list(argv)))
+        return ('ok', backend.execute({word: cls}, [word] + list(argv)))
     except UsageError as e:
         return ('usage', str(e))
 
@@ -3555,8 +3553,7 @@ def test_generated_code_name_collisions():
     # lambdas as converters need identifier-safe ref names
     def go(*, direction=None):
         return direction
-    from appeal import Decorations
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(go, 'direction', ('--north',),
                  annotation=lambda: 'north')
     got = run_both(go, ['--north'], decorations=d)
@@ -3576,8 +3573,8 @@ def test_mcp_schema_agrees_with_read_mapping():
         return (x, deep)
     def go(count: int, spot: pt, *, where: wh = None):
         return (count, spot, where)
-    from appeal import Decorations, read_mapping
-    d = Decorations()
+    from appeal import read_mapping
+    d = frontend.Decorations()
     d.add_usage(go, 'count', 'COUNT')
 
     plan = build_plan(go, decorations=d)
@@ -4401,8 +4398,7 @@ def test_converter_restrictions_named():
     # it fed the whole remaining line--the old "degrades to a
     # terminal" reading was a mis-pin), unbounded above its floor
     named = {s.name: s for s in plan.slots}
-    from appeal.frontend import Terminal
-    assert not isinstance(named['a'].child, Terminal)
+    assert not isinstance(named['a'].child, frontend.Terminal)
     assert named['a'].child.maximum is None
     assert plan.minimum == 2
     assert plan.valid_counts == set() and plan.unbounded_from == 2
@@ -5297,7 +5293,7 @@ def test_file_converter():
     old = sys.stdin
     sys.stdin = io.StringIO('from stdin')
     try:
-        assert run_both(cat, ['-']) == ('ok', ('_ProcessStream', 'from stdin'))
+        assert run_both(cat, ['-']) == ('ok', ('ProcessStream', 'from stdin'))
     finally:
         sys.stdin = old
 
@@ -7239,24 +7235,23 @@ def test_precommand_config_strict_knob():
     # section (Larry, 2026-09-11, nested only); a flat key refuses
     # under strict, and is skipped under lenient
     from appeal import build_plan
-    from appeal import _ConfigSection
     def child(p=0, *, flag=False):
         return (p, flag)
     def scoped_top(a: child = None, b: child = None):
         return (a, b)
     plan = build_plan(scoped_top)
-    placed = _ConfigSection.from_mapping(plan, frozenset(), {'b': {'flag': True}}, None)
+    placed = backend.ConfigSection.from_mapping(plan, frozenset(), {'b': {'flag': True}}, None)
     assert not placed.values
     slot, section = placed.children[0]
     assert slot.name == 'b'
     assert [(rule.name, raw, where) for rule, raw, where in section.values] == \
         [('flag', True, 'b.flag')]
     try:
-        _ConfigSection.from_mapping(plan, frozenset(), {'flag': True}, None)
+        backend.ConfigSection.from_mapping(plan, frozenset(), {'flag': True}, None)
         assert False, 'expected refusal'
     except _appeal.AppealDataError as e:
         assert "put it in the 'a' section" in str(e), e
-    ignored = _ConfigSection.from_mapping(
+    ignored = backend.ConfigSection.from_mapping(
         plan, frozenset(), {'flag': True}, None, strict=False)
     assert not ignored.values and not ignored.children
 
@@ -7932,7 +7927,6 @@ def test_colorized_help_paints_after_layout():
         : how many times.
         """
     import io, contextlib
-    from appeal.frontend import build_plan
     from appeal.presentation import merge_docs
     from appeal.presentation import appeal_theme, default_template, render_help_page
     from big.markdown import markdown_defaults
@@ -7941,7 +7935,7 @@ def test_colorized_help_paints_after_layout():
 
     sheet = (markdown_defaults | transforms | ansi_16_color_palette
              | StyleSheet(appeal_theme))
-    plan = build_plan(draw)
+    plan = frontend.build_plan(draw)
     corpus = merge_docs(plan)
     # the same theme over the plain palette: the theme decides the
     # structure (underlined headings, no rules--Larry, 2026-09-12),
@@ -8113,10 +8107,9 @@ def test_single_terminal_transparency():
     # it (Larry, 2026-09-16), so the outer name wins; the outer's own
     # rename wins over that; a rename aimed at the inner one BY PATH
     # from the outer is refused, since it could never show
-    from appeal import Decorations
     def hue(name):
         return name
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_usage(hue, 'name', 'HUE')
     def tint(x, shade: hue = 'red'):
         "Tints."
@@ -8125,7 +8118,7 @@ def test_single_terminal_transparency():
     d.add_usage(tint, 'shade', 'TINT')
     plan = build_plan(tint, decorations=d)
     assert '[<TINT>]' in strip_styles(plan.usage()), plan.usage()
-    d2 = Decorations()
+    d2 = frontend.Decorations()
     d2.add_usage(tint, 'shade.name', 'DEEP')
     try:
         build_plan(tint, decorations=d2)

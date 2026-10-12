@@ -177,7 +177,7 @@ has:
   to the plan, whose `__call__` is the variety's calling convention.
   This is the moment your function runs.
 
-`_build_class` writes `register` from the Plan, in memory, once.  There
+`backend.build_class` writes `register` from the Plan, in memory, once.  There
 is no generated source anymore; the class is built by ordinary Python
 closures.
 

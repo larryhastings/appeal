@@ -8,14 +8,12 @@
 # through them (parcel + convert + dispatch).  The front end
 # (appeal/frontend.py) produces the Plan.
 
+import sys as _sys
 from _collections import deque
 
-from . import (quoted, escaped, painted, _r, AppealConfigurationError, ConfigurationError,
-               DataError, UsageError, did_you_mean)
-from .converters import convert, is_multioption, verbatim, boolean
-from .frontend import (Terminal, Fold, NO_DEFAULT, POSITIONAL_ONLY,
-                       POSITIONAL_OR_KEYWORD, VAR_POSITIONAL,
-                       KEYWORD_ONLY, VAR_KEYWORD, empty)
+from . import converters, frontend
+from . import (quoted, escaped, painted, _r, ConfigurationError,
+               AppealError, DataError, UsageError, did_you_mean)
 
 
 class DeferredValue:
@@ -27,7 +25,7 @@ class DeferredValue:
         return self.value
 
 
-class _ConverterError(DataError):
+class ConverterError(DataError):
     "A child converter rejected its input; the CLI translates this to UsageError."
 
 
@@ -116,31 +114,31 @@ class Invocation:
         gap = None
         for parameter in self.plan.signature.parameters.values():
             name, kind = parameter.name, parameter.kind
-            if kind is VAR_POSITIONAL:
+            if kind is frontend.VAR_POSITIONAL:
                 repeated = values.get(name, ())
                 if repeated and gap is not None:
                     self._gap(gap, name)
                 for value in repeated:
                     yield None, value
                 continue
-            if kind is VAR_KEYWORD:
+            if kind is frontend.VAR_KEYWORD:
                 continue
             if name not in values:
-                if parameter.default is empty:
+                if parameter.default is frontend.empty:
                     raise DataError(f"missing argument {_r(name)}", param=name)
-                if kind in (POSITIONAL_ONLY, POSITIONAL_OR_KEYWORD):
+                if kind in (frontend.POSITIONAL_ONLY, frontend.POSITIONAL_OR_KEYWORD):
                     gap = gap or name
                 continue
             value = values[name]
-            if kind in (POSITIONAL_ONLY, POSITIONAL_OR_KEYWORD):
+            if kind in (frontend.POSITIONAL_ONLY, frontend.POSITIONAL_OR_KEYWORD):
                 if gap is None:
                     yield None, value
-                elif kind is POSITIONAL_ONLY:
+                elif kind is frontend.POSITIONAL_ONLY:
                     self._gap(gap, name)
                 else:
                     yield name, value
             else:
-                assert kind is KEYWORD_ONLY
+                assert kind is frontend.KEYWORD_ONLY
                 yield name, value
         for name, value in values.items():
             if name not in self.plan.named_parameters:
@@ -154,7 +152,7 @@ class Invocation:
         explicitly as the *args parameter's sequence.
         """
         slot = self.plan.slots_by_name.get(name)
-        if slot is None or slot.repeat or isinstance(slot.child, Terminal):
+        if slot is None or slot.repeat or isinstance(slot.child, frontend.Terminal):
             raise KeyError(name)
         if name not in self:
             self[name] = Invocation(slot.child)
@@ -169,7 +167,7 @@ class Invocation:
         parameters = self.plan.signature.parameters
         for name, value in self._arguments.items():
             parameter = parameters.get(name)
-            if parameter is not None and parameter.kind is VAR_POSITIONAL:
+            if parameter is not None and parameter.kind is frontend.VAR_POSITIONAL:
                 for item in value:
                     if isinstance(item, Invocation):
                         yield name, item
@@ -180,8 +178,8 @@ class Invocation:
         "Create missing required Invocations throughout the call tree."
         for slot in self.plan.slots:
             # CLI promotion does not change Python's default/omission rules.
-            if (slot.default is NO_DEFAULT and not slot.repeat
-                    and not isinstance(slot.child, Terminal)):
+            if (slot.default is frontend.NO_DEFAULT and not slot.repeat
+                    and not isinstance(slot.child, frontend.Terminal)):
                 if slot.name not in self:
                     self.child(slot.name)
         for name, invocation in self._invocations():
@@ -221,7 +219,7 @@ class Invocation:
                     return value()
                 except (ValueError, TypeError) as error:
                     name = getattr(value.plan.callable, '__name__', 'converter')
-                    raise _ConverterError(
+                    raise ConverterError(
                         f"not a valid {escaped(name)}: {escaped(error or name)}") from None
             return value
 
@@ -276,7 +274,7 @@ class OptionInstruction:
                                         # presence value, fold shape
     def register(self, processor, overwrite=True):
         conv = self.converter
-        owner = _Owner(self.owner)
+        owner = Owner(self.owner)
         if conv is bool:
             binding = LiveBinding(owner, self.name, self.rule.present, self.rule)
         elif isinstance(conv, type) and issubclass(conv, Converter):
@@ -315,9 +313,9 @@ class PreOptionInstruction:
         # the owner is conjured (a chain of them for a nested group); the
         # option itself is the ORDINARY binding of its kind (Astra R09)
         if self.chain is not None:
-            target = _Chain(self.chain, processor.conjured, type(self.owner))
+            target = Chain(self.chain, processor.conjured, type(self.owner))
         else:
-            target = _Conjure(self.slot, self.converter_cls, processor.conjured,
+            target = Conjure(self.slot, self.converter_cls, processor.conjured,
                               type(self.owner))
         if self.factory is not None:
             binding = GroupBinding(target, self.name, converter_for(self.rule.child),
@@ -336,7 +334,7 @@ class RepeatInstruction:
         self.items = items
 
 
-def _own_shape(converter_cls):
+def own_shape(converter_cls):
     """
     A converter's own options and required leaf operands, off its plan.
     Returns (name -> option strings, [required operand name, ...]).
@@ -347,13 +345,13 @@ def _own_shape(converter_cls):
     return options, operands
 
 
-def _capacity(converter_cls):
+def capacity(converter_cls):
     "How many operands a group option's converter takes: its plan's slots."
     maximum = converter_cls.plan.maximum
     return float('inf') if maximum is None else maximum
 
 
-def _count_list(counts, unbounded_from=None):
+def count_list(counts, unbounded_from=None):
     """
     Render valid counts as '1 or 3' / '1, 2, or 4'; an unbounded
     plan's as '2 or more' / '0, or 2 or more' (Larry's wording).
@@ -371,10 +369,10 @@ def _count_list(counts, unbounded_from=None):
     return ', '.join(map(str, nums[:-1])) + f", or {nums[-1]}"
 
 
-def _takes_many(binding):
+def takes_many(binding):
     "Does this option take more than one oparg (so it can't be attached)?"
     if isinstance(binding, GroupBinding):
-        return _capacity(binding.converter_cls) > 1
+        return capacity(binding.converter_cls) > 1
     if isinstance(binding, ValueBinding) and isinstance(binding.converter, tuple):
         return len(binding.converter) - 1 > 1       # (constructor, *leaves)
     return False
@@ -400,11 +398,11 @@ def is_option_token(tok, get_classifiers):
                 pass
             return True
         except UsageError:
-            return not _is_float(tok)
+            return not is_float(tok)
     return True
 
 
-def _is_float(text):
+def is_float(text):
     "Does text parse as a Python float? (the negative-number heuristic's test.)"
     try:
         float(text)
@@ -465,14 +463,14 @@ def parse_short_options(s, classifiers):
         yield (option, arg)
 
 
-def _operand_list(toks):
+def operand_list(toks):
     "Join rendered operand placeholders: '<A>, <B> and <C>'."
     if len(toks) <= 1:
         return ''.join(toks)
     return ' '.join(toks[:-1]) + ' and ' + toks[-1]
 
 
-def _availability_message(owner):
+def availability_message(owner):
     """
     A summoned converter starved for operands: the option that summoned it
     isn't available until its group's required operands are supplied.  Built
@@ -481,7 +479,7 @@ def _availability_message(owner):
     the plan, under the nearest name the slot it was summoned for lends).
     """
     from big.stylesheet import strip_styles
-    options, operands = _own_shape(type(owner))
+    options, operands = own_shape(type(owner))
     plan = type(owner).plan
     # every summoned instance records the slot it was conjured for
     parent_cls, slot_name = owner._conjured_for
@@ -502,14 +500,14 @@ def _availability_message(owner):
         strings = options[name]
         spoken = next((s for s in strings if s.startswith('--')), strings[0])
         break
-    ops = _operand_list(required)
+    ops = operand_list(required)
     if spoken:
         return (f"{quoted(spoken, 'option')} only becomes available if you "
                 f"specify {ops}")
     return f"expected {ops}" if ops else "expected an argument"
 
 
-class _Raw(DeferredValue):
+class Raw(DeferredValue):
     """
     A leaf operand or oparg as the scanner found it: the text and its
     converter.  Conversion happens at EXECUTE time, in token order (the
@@ -523,11 +521,11 @@ class _Raw(DeferredValue):
         self.done = False
     def resolve(self):
         if not self.done:
-            self.value = convert(self.converter, self.text, self.name)
+            self.value = converters.convert(self.converter, self.text, self.name)
             self.done = True
 
 
-class _Nullary(DeferredValue):
+class Nullary(DeferredValue):
     "A zero-argument converter as a flag (--north): CALLED at execute time."
     __slots__ = ('constructor', 'value', 'done')
     def __init__(self, constructor):
@@ -539,7 +537,7 @@ class _Nullary(DeferredValue):
             self.done = True
 
 
-class _Multi(DeferredValue):
+class Multi(DeferredValue):
     "A (constructor, *leaves) option value, built at execute time."
     __slots__ = ('constructor', 'leaves', 'name', 'value', 'done')
     def __init__(self, constructor, leaves, name):
@@ -565,7 +563,7 @@ class _Multi(DeferredValue):
         self.done = True
 
 
-class _Fold(DeferredValue):
+class Fold(DeferredValue):
     """
     Occurrences of an Option, each represented by an ordinary Invocation.
     MultiOption shares a receiver; Option keeps only the latest receiver.
@@ -579,7 +577,7 @@ class _Fold(DeferredValue):
         self.name = name
         self.instance = None
         self.occurrences = []
-        self.shared = is_multioption(factory)
+        self.shared = converters.is_multioption(factory)
         self.done = False
     def resolve(self):
         if self.done:
@@ -595,7 +593,7 @@ class _Fold(DeferredValue):
         self.done = True
 
 
-class _FoldOccurrence:
+class FoldOccurrence:
     "One occurrence of a fold option: its opargs, applied at execute time."
     __slots__ = ('fold', 'invocation', 'done')
     def __init__(self, fold, invocation):
@@ -617,7 +615,7 @@ class _FoldOccurrence:
         self.done = True
 
 
-class _Owner:
+class Owner:
     "An option's owner: a converter instance that already exists."
     __slots__ = ('instance',)
     def __init__(self, instance):
@@ -626,7 +624,7 @@ class _Owner:
         return self.instance
 
 
-class _Conjure:
+class Conjure:
     """
     An option's owner, conjured on demand: the converter for `slot`,
     built on its defaults the first time one of its options is named
@@ -653,7 +651,7 @@ class _Conjure:
         return obj
 
 
-class _Chain:
+class Chain:
     """
     An option's owner on a NESTED positional-slot group (grandparent
     -> parent -> enfant_terrible.flag): conjure/get every level from
@@ -702,7 +700,7 @@ class LiveBinding:
             values[self.name] = self.present
             return
         try:                                        # the boolean language
-            values[self.name] = boolean(value)    # (Larry, 2026-09-11)
+            values[self.name] = converters.boolean(value)    # (Larry, 2026-09-11)
         except ValueError as e:
             raise UsageError(
                 f"option {quoted(spelling or self.name, 'option')}: "
@@ -746,7 +744,7 @@ class ValueBinding:
             if value is not None:                       # (--north): presence IS
                 raise UsageError(                       # the value; '=' is refused
                     f"option {quoted(name, 'option')} doesn't take a value")
-            return processor._record(_Nullary(constructor))
+            return processor._record(Nullary(constructor))
         texts = [value] if value is not None else []    # =value/attached is first
         while len(texts) < len(leaves):
             if processor.peek() is None:
@@ -755,7 +753,7 @@ class ValueBinding:
             texts.append(processor.advance())           # raw grab
         leaves = [processor._cv(leaf, text, self.name)
                   for leaf, text in zip(leaves, texts)]
-        return processor._record(_Multi(constructor, leaves, self.name))
+        return processor._record(Multi(constructor, leaves, self.name))
 
 
 class GroupBinding:
@@ -775,7 +773,7 @@ class GroupBinding:
         self.strings = strings
     def invoke(self, processor, value=None, spelling=None):
         owner = self.owner.resolve(processor)
-        if value is not None and not _capacity(self.converter_cls):
+        if value is not None and not capacity(self.converter_cls):
             raise UsageError(
                 f"option {quoted(spelling or self.name, 'option')} doesn't take a value")
         instance = self.converter_cls()
@@ -786,12 +784,12 @@ class GroupBinding:
         instance._opt_display = spelling or next(   # name what the user typed;
             (s for s in self.strings if not s.startswith('--')),  # else fall back
             self.strings[0] if self.strings else self.name)       # to a short form
-        if isinstance(self.rule, Fold):
+        if isinstance(self.rule, frontend.Fold):
             fold = owner.invocation.get(self.name)
-            if not isinstance(fold, _Fold):
-                fold = _Fold(self.rule.converters[0], self.rule.default, self.name)
+            if not isinstance(fold, Fold):
+                fold = Fold(self.rule.converters[0], self.rule.default, self.name)
                 owner.invocation[self.name] = fold
-            occurrence = _FoldOccurrence(fold, instance.invocation)
+            occurrence = FoldOccurrence(fold, instance.invocation)
             processor.stack.append(occurrence)
         else:
             owner.invocation[self.name] = instance.invocation
@@ -892,7 +890,7 @@ class Converter:
         """
         try:
             return self.invocation()
-        except _ConverterError as error:
+        except ConverterError as error:
             raise UsageError(str(error), param=error.param) from None
 
 
@@ -957,7 +955,7 @@ class Engine:
 
     def _cv(self, converter, text, name):
         "A leaf's record: converted at execute time, in token order."
-        return self._record(_Raw(converter, text, name))
+        return self._record(Raw(converter, text, name))
 
     def resolve(self):
         "Resolve queued records; each call first resolves its own dependencies."
@@ -1010,7 +1008,7 @@ class Engine:
                 continue
             if self._nullary(binding):
                 flag.add(string[1])
-            elif _takes_many(binding):
+            elif takes_many(binding):
                 opargs.add(string[1])
             else:
                 oparg.add(string[1])
@@ -1028,7 +1026,7 @@ class Engine:
         if isinstance(binding, LiveBinding):
             return 0
         if isinstance(binding, GroupBinding):
-            return _capacity(binding.converter_cls)
+            return capacity(binding.converter_cls)
         if isinstance(binding, ValueBinding) and isinstance(binding.converter,
                                                             tuple):
             return len(binding.converter) - 1
@@ -1148,7 +1146,7 @@ class Engine:
                 self.stack.pop().register(self)
 
             front = self.stack[-1] if self.stack else None
-            if isinstance(front, _FoldOccurrence):
+            if isinstance(front, FoldOccurrence):
                 self.stack.pop()
                 self._record(front)
                 continue
@@ -1172,7 +1170,7 @@ class Engine:
                 # dispatcher relays the state onward iff the era bleeds)
                 self.advance(); self.force_positional = True; continue
 
-            if isinstance(front, ArgumentInstruction) and front.converter is verbatim:
+            if isinstance(front, ArgumentInstruction) and front.converter is converters.verbatim:
                 # a verbatim slot: the next token, whatever it looks like
                 self._fill_argument(front)
                 continue
@@ -1206,7 +1204,7 @@ class Engine:
                     f"unknown option {quoted(tok, 'option')}"
                     f"{did_you_mean(tok, longs, 'option')}")
             self.invoked.append((tok, binding))
-            if value is not None and _takes_many(binding):
+            if value is not None and takes_many(binding):
                 raise UsageError(
                     f"option {quoted(tok, 'option')} takes several values; "
                     f"separate them with spaces, not '='")
@@ -1237,7 +1235,7 @@ class Engine:
             # params are options -- the Logging/five_a mixin) is nullary: it
             # conjures + enters, then the bundle continues (-me == -m then -e,
             # -e now registered by entering the group)
-            return _capacity(binding.converter_cls) == 0
+            return capacity(binding.converter_cls) == 0
         return False
 
     def _fill_argument(self, arg):
@@ -1267,14 +1265,14 @@ class Engine:
                     self.stack.pop()
                     arg.owner.supply_argument(arg, self._cv(arg.converter, raw, arg.name))
                     return
-                if tok is None or (tok == '--' and arg.converter is not verbatim):
+                if tok is None or (tok == '--' and arg.converter is not converters.verbatim):
                     if arg.required:
                         # a required oparg starved mid-group: the grabbed count
                         # isn't a valid one -- name the option and its counts
                         root = arg.owner._optarg_root.plan
                         raise UsageError(
                             f"option {quoted(arg.owner._opt_display, 'option')} takes "
-                            f"{_count_list(root.valid_counts, root.unbounded_from)}")
+                            f"{count_list(root.valid_counts, root.unbounded_from)}")
                     self.stack.pop()
                     if self.stack and isinstance(self.stack[-1], RepeatInstruction):
                         self.stack.pop()
@@ -1284,13 +1282,13 @@ class Engine:
                 arg.owner.supply_argument(arg, self._cv(arg.converter, tok, arg.name))
                 return
             if tok is None or (not self.force_positional
-                               and arg.converter is not verbatim
+                               and arg.converter is not converters.verbatim
                                and self._is_option(tok)):
                 if arg.required and arg.name not in arg.owner.invocation:
                     if arg.owner._summoned and not arg.owner.operands_supplied:
                         # an option summoned this converter but no operand ever
                         # arrived: the option wasn't available yet (Case A/B)
-                        raise UsageError(_availability_message(arg.owner))
+                        raise UsageError(availability_message(arg.owner))
                     if arg.owner._window and arg.owner.operands_supplied:
                         raise UsageError(
                             f"wrong number of arguments: "
@@ -1303,7 +1301,7 @@ class Engine:
             self.advance()
             arg.owner.supply_argument(arg, self._cv(arg.converter, tok, arg.name))
             self.stack.pop()
-            if (arg.converter is verbatim and self.stack
+            if (arg.converter is converters.verbatim and self.stack
                     and isinstance(self.stack[-1], RepeatInstruction)):
                 self.verbatim_run = True        # a verbatim *args has begun
             return
@@ -1376,12 +1374,12 @@ def handlers_of(converter, conjured):
                                         # discarded with the scratch engine
 
 
-def _halts(result):
+def halts(result):
     "The early-exit contract: a nonzero non-bool int result halts dispatch."
     return isinstance(result, int) and not isinstance(result, bool) and result
 
 
-def _unexpected(token, candidates=(), dashdash=False, owners=None):
+def unexpected(token, candidates=(), dashdash=False, owners=None):
     """
     Diagnose a token nobody claimed.  Commands never start with a dash, so a
     leading-dash leftover is a mistyped option (--verison), not a mystery
@@ -1433,7 +1431,7 @@ def execute(commands, argv, *, precommands=(), repeat=False):
         word = words.popleft()
         converter_cls = commands.get(word)
         if converter_cls is None:
-            raise _unexpected(word, commands)
+            raise unexpected(word, commands)
         processor = Engine(words, converter_cls(), commands)
         processor.parse()
         if not repeat and words:
@@ -1441,13 +1439,13 @@ def execute(commands, argv, *, precommands=(), repeat=False):
             # word from the command table
             tok = words[0]
             pool = processor.handlers if tok.startswith('-') else commands
-            raise _unexpected(tok, pool)
+            raise unexpected(tok, pool)
         steps.append(processor)
     # pass 3: execute left to right; a truthy int result halts the rest
     result = None
     for processor in steps:
         result = processor.execute()
-        if _halts(result):
+        if halts(result):
             return result
     return result
 
@@ -1459,7 +1457,7 @@ def execute(commands, argv, *, precommands=(), repeat=False):
 _BUILTIN_CONVERTERS = (str, bool, int, float, complex)
 
 
-def _converters(plans):
+def converter_classes(plans):
     """
     The distinct converters reachable from the command Plans, as an ordered
     map callable -> representative Plan (each converter's own children before
@@ -1473,7 +1471,7 @@ def _converters(plans):
         if key in found:
             return
         for slot in plan.slots:                 # its own converters first
-            if not isinstance(slot.child, Terminal):
+            if not isinstance(slot.child, frontend.Terminal):
                 visit(slot.child)
         for option in plan.options:
             if option.child is not None:
@@ -1484,7 +1482,7 @@ def _converters(plans):
     return found
 
 
-def _child_converters(plan):
+def child_converters(plan):
     """
     The distinct child converters this converter references (group operands
     and group options), as callable -> a representative parameter name.  Feeds
@@ -1492,7 +1490,7 @@ def _child_converters(plan):
     """
     children = {}
     for slot in plan.slots:
-        if not isinstance(slot.child, Terminal):
+        if not isinstance(slot.child, frontend.Terminal):
             children.setdefault(slot.child.key, slot.name)
     for option in plan.options:
         if option.child is not None:
@@ -1510,10 +1508,10 @@ def build_converters(plans):
     class.  Callables are wired by fixup_converters, exactly as @command does
     for a generated module.
     """
-    converters = _converters(plans)
+    value_converters = converter_classes(plans)
     classes = {}
-    for key, plan in converters.items():
-        classes[key] = _build_class(plan, classes)
+    for key, plan in value_converters.items():
+        classes[key] = build_class(plan, classes)
     for plan in plans:                          # wire each command's reachable tree
         classes[plan.key].fixup_converters(plan.callable)
     return classes
@@ -1536,7 +1534,7 @@ def converter_for(plan):
     return plan.compiled
 
 
-def _build_class(plan, classes):
+def build_class(plan, classes):
     "One Converter subclass; group refs and fixup resolve through `classes`."
     # what each option's strings bind to: the rule says (its
     # engine_converter), except a GroupOption, which binds to its
@@ -1564,8 +1562,8 @@ def _build_class(plan, classes):
                                 # after the last required-or-group slot (so it
                                 # leaps over optional leaves to reach its slot)
         for slot in plan.slots:
-            req = slot.default is NO_DEFAULT        # intrinsic, not promoted
-            if isinstance(slot.child, Terminal):
+            req = slot.default is frontend.NO_DEFAULT        # intrinsic, not promoted
+            if isinstance(slot.child, frontend.Terminal):
                 conv = slot.child.converter             # the plan's, resolved
                 if slot.repeat:                         # *args of a leaf
                     items.append(self.Repeat([
@@ -1602,7 +1600,7 @@ def _build_class(plan, classes):
             # when it fires (discretionary).
             def _nest(child_plan, chain):
                 for sub in child_plan.slots:
-                    if isinstance(sub.child, Terminal) or sub.repeat:
+                    if isinstance(sub.child, frontend.Terminal) or sub.repeat:
                         continue
                     subcls = classes[sub.child.key]
                     subchain = chain + [(sub.name, subcls)]
@@ -1625,7 +1623,7 @@ def _build_class(plan, classes):
 
         processor.prepend(items)
 
-    children = _child_converters(plan)
+    children = child_converters(plan)
 
     def fixup_children(cls, converter):
         # a child's callable IS its converter key: a plain callable, or
@@ -1639,7 +1637,7 @@ def _build_class(plan, classes):
                               else child_key)
                 child_cls.fixup_converters(child_conv)
 
-    dct = {'register': register, 'trailing': _n_trailing(plan),
+    dct = {'register': register, 'trailing': n_trailing(plan),
            '__module__': __name__}
     if children:                                # else the base no-op suffices
         dct['_fixup_children'] = classmethod(fixup_children)
@@ -1647,5 +1645,652 @@ def _build_class(plan, classes):
     return type(f'Converter_{plan.name}', (Converter,), dct)
 
 
-def _n_trailing(plan):
+def n_trailing(plan):
     return sum(1 for slot in plan.slots if slot.trailing)
+
+
+# Command phases: scan into staged calls, then execute in the Processor's order.
+# These objects own per-invocation state; Plans remain reusable descriptions.
+
+
+def line_trailer(node, usage_units):
+    """
+    A UsageError trailer (see UsageError.usage): renders `usage: <line>`
+    for the output stream it's handed, wrapped at whole units exactly
+    as a help page's usage line is (the integration tests caught it
+    unwrapped, 2026-09-10)--the node's stylesheet is the app's spec,
+    so color is decided against that stream (a tty gets color, a pipe
+    plain), and its margin is the width.
+    """
+    def trailer(file):
+        from .presentation import render_baked_help, help_margin
+        return render_baked_help(
+            (('usage', 'usage: ', tuple(usage_units)),),
+            help_margin(node.margin, file), file=file,
+            stylesheet=node.stylesheet,
+            plain_stylesheet=node.plain_stylesheet).rstrip('\n')
+    return trailer
+
+
+def global_trailer(node):
+    """
+    What an error outside any command's era wears (Larry's rule,
+    2026-09-09): the program's usage line--and, when the program has
+    commands, a pointer to the list of them (Larry, 2026-09-18).
+    """
+    root = node.root
+    if root._table():
+        return overview_trailer(root)
+    return line_trailer(root, root._program_usage_units())
+
+
+def unknown_command(word, sets):
+    """
+    The error for a command word no set claimed, suggesting the
+    closest command from any of `sets`--the ones the first pass
+    consulted, deepest first, the root last (Larry, 2026-09-24): a
+    match from a set below the root says whose it is.
+    """
+    import difflib
+    pool = {}
+    for node in sets:
+        for candidate in node._visible_table():
+            pool.setdefault(candidate, node)
+    matches = difflib.get_close_matches(word, list(pool), n=2)
+    def spell(match):
+        node = pool[match]
+        text = quoted(match, 'command')
+        if node is not node.root:
+            text += f" of {quoted(node._prog(), 'command')}"
+        return text
+    if not matches:
+        hint = ''
+    elif len(matches) == 1:
+        hint = f" (did you mean {spell(matches[0])}?)"
+    else:
+        hint = f" (did you mean {spell(matches[0])} or {spell(matches[1])}?)"
+    return UsageError(f"unknown command {quoted(word, 'command')}{hint}")
+
+
+def overview_trailer(node):
+    """
+    A UsageError trailer for a command set: the set's usage line, then
+    one line pointing at its list of commands--what an unknown command
+    earns (Larry, 2026-09-18, after hg: the list itself can scroll the
+    error off the screen).  The pointer names the best way in: the
+    `help` command, else `--help`, else `-h`, else nothing.
+    """
+    def trailer(file):
+        text = line_trailer(node, node._head_usage_units())(file)
+        hint = node._help_hint()
+        if hint:
+            from big.markdown import parse
+            from .presentation import message_markup, resolve_stylesheet
+            sheet = resolve_stylesheet(node.stylesheet, file,
+                                       node.plain_stylesheet)
+            text += '\n' + sheet.render(message_markup(parse(hint)))
+        return text
+    return trailer
+
+
+class ConfigSection:
+    "Resolved config input for one call, including explicitly empty sections."
+
+    def __init__(self, strict):
+        self.strict = strict
+        self.values = []
+        self.children = []
+
+    def apply(self, invocation):
+        """Seed config in the Invocation tree before argv scanning.
+
+        Create missing child Invocations, not completed child values. Every
+        sibling config key therefore contributes to one eventual call, whether
+        argv visited that child or not. An argv-supplied option wins whole and
+        its losing config value is never converted. False flags remain absent.
+        """
+        from .load import ConfigValue
+        for target, raw, path in self.values:
+            positional = isinstance(target, frontend.Slot)
+            if target.name in invocation:
+                continue                    # an earlier era already supplied argv
+            if (not positional and raw is False
+                    and (target.is_flag or isinstance(target, frontend.Nullary))):
+                continue                    # false flags are absent
+            invocation[target.name] = ConfigValue(target, raw, path, self.strict)
+        for slot, section in self.children:
+            section.apply(invocation.child(slot.name))
+
+    @classmethod
+    def from_mapping(cls, plan, table_words, config, command_plan_for,
+                     strict=True):
+        """
+        Resolve config names once, retaining destinations and unconverted values.
+
+        Keys name options or positional parameters; nested positional calls
+        have their own mappings. Explicitly empty sections remain present.
+        In lenient mode, ignore unknown keys and malformed nested sections.
+        Repeated positional slots are unsupported in either mode because a
+        config key cannot identify which occurrence it supplies.
+        """
+        from collections.abc import Mapping
+        def walk(plan, mapping, path):
+            section = cls(strict)
+            for key, value in mapping.items():
+                where = f'{path}.{key}' if path else key
+                rule = plan.options_by_config_key.get(key)
+                if rule is not None:
+                    section.values.append((rule, value, where))
+                    continue
+                slot = plan.slots_by_name.get(key)
+                if slot is not None and slot.repeat:
+                    raise ConfigurationError(
+                        f"config: {_r(where)} is a converter behind a `*args` "
+                        f"slot; a mapping can't say which window")
+                if slot is not None and isinstance(slot.child, (frontend.Terminal, frontend.OptionValuePlan)):
+                    section.values.append((slot, value, where))
+                    continue
+                if slot is not None:
+                    if not isinstance(value, Mapping):
+                        if not strict:
+                            continue
+                        raise DataError(
+                            f"config: {_r(where)} is a converter group; its "
+                            f"section must be a mapping, not {_r(value)}",
+                            param=key)
+                    section.children.append((slot, walk(slot.child, value, where)))
+                    continue
+                if not strict:
+                    continue
+                raise section._unknown_key(
+                    plan, key, table_words, command_plan_for)
+            return section
+
+        return walk(plan, config, '')
+
+    @staticmethod
+    def _unknown_key(plan, key, table_words, command_plan_for):
+        """Explain where an unrecognized config key belongs, if known."""
+        owner = config_owner_of(plan, key)
+        if owner is not None:
+            return DataError(
+                f"config: {_r(key)} is an option of {_r(owner)}; put it "
+                f"in the {_r(owner)} section", param=key)
+
+        for word in table_words:
+            try:
+                command_plan = command_plan_for(word)
+            except Exception:
+                # Failure to build another command must not replace
+                # the error about this config key.
+                continue
+
+            if key in command_plan.slots_by_name:
+                return DataError(
+                    f"config: {_r(key)} is a positional argument "
+                    f"of {_r(word)}; put it in the {_r(word)} section",
+                    param=key)
+
+            if any(option.config_key == key
+                   for _, option in command_plan.all_options()):
+                return DataError(
+                    f"config: {_r(key)} is an option of {_r(word)}; "
+                    f"put it in the {_r(word)} section", param=key)
+
+        return DataError(
+            f"config: {_r(key)} isn't an option here", param=key)
+
+
+def config_owner_of(plan, key):
+    """
+    The dotted section a nested converter's option would live in
+    (`g` for main(g: group)'s option), for the refusal of a flat key;
+    None when no converter beneath declares it.
+    """
+    for slot in plan.slots:
+        if isinstance(slot.child, frontend.Terminal):
+            continue
+        if key in slot.child.options_by_config_key:
+            return slot.name
+        deeper = config_owner_of(slot.child, key)
+        if deeper is not None:
+            return f'{slot.name}.{deeper}'
+    for o in plan.options:
+        if o.child is not None:
+            if key in o.child.options_by_config_key:
+                return o.config_key
+            deeper = config_owner_of(o.child, key)
+            if deeper is not None:
+                return f'{o.config_key}.{deeper}'
+    return None
+
+
+def is_class_command(obj):
+    """
+    A class, or a wrapped class (e.g. big's BoundInnerClass): the
+    __wrapped__ convention is functools' and wrapt's, not any one
+    library's.
+    """
+    return isinstance(obj, type) or isinstance(
+        getattr(obj, '__wrapped__', None), type)
+
+
+class ParseState:
+    "Parsing context: remaining words, staged calls, and state shared by phases."
+    __slots__ = ('words', 'staged', 'dashdash', 'bled', 'tried', 'path', 'popped')
+    def __init__(self, argv):
+        self.words = deque(argv)        # one shared store of unclaimed tokens
+        self.staged = deque()
+        self.path = []                  # the command words dispatched, root
+                                        # down: what a misplaced option's
+                                        # placement is judged against
+        self.dashdash = False           # `--` has been seen: by the era that
+                                        # just ended, or where a command word
+                                        # goes.  After it a dash token is a
+                                        # word, not an option, and a second
+                                        # `--` is a word nobody has (one `--`
+                                        # before a command word, total)
+        self.bled = None                # what an era sharing FORWARDS passes
+                                        # into the next: (its option handlers,
+                                        # whether it saw `--`); None when the
+                                        # last era shared nothing (era-scoped
+                                        # `--`, Larry 2026-09-08: the next era
+                                        # starts fresh unless bled into)
+        self.tried = {}                 # last phase's own and inherited options
+        self.popped = []                # nodes that passed an unrecognized word
+                                        # to their parent; all supply suggestions
+
+    def unrecognized_word(self, node, word):
+        "Diagnose a word that no node accepted as a command."
+        dash = word.startswith('-') and not self.dashdash
+        if not dash and not node._has_commands:
+            error = UsageError(f"unexpected argument {quoted(word, 'argument')}")
+        elif dash:
+            error = unexpected(word, self.tried, self.dashdash,
+                                node.root._option_placements(self.path))
+        else:
+            # Include subcommand nodes that rejected the word before the
+            # traversal returned to this node: the best suggestion may be there.
+            error = unknown_command(word, self.popped + [node])
+        error.usage = global_trailer(node)
+        return error
+
+    def unexpected_remainder(self, node, token):
+        "Diagnose input left after a non-repeating command has finished."
+        deepest = node.root._node_at(self.path)
+        if token.startswith('-') and not self.dashdash:
+            error = unexpected(token, self.tried, self.dashdash,
+                                node.root._option_placements(self.path))
+            error.usage = global_trailer(node)
+        elif deepest._has_commands:
+            # The selected command accepts subcommands, but not this word.
+            error = UsageError(
+                f"unknown command {quoted(token, 'command')} of "
+                f"{quoted(deepest._prog(), 'command')}"
+                f"{did_you_mean(token, deepest._visible_table(), 'command')}")
+            error.usage = overview_trailer(deepest)
+        else:
+            # A complete command cannot accept another operand, even if that
+            # operand happens to name one of its siblings.
+            error = UsageError(f"unexpected argument {quoted(token, 'argument')}")
+            error.usage = line_trailer(node, deepest._head_usage_units())
+        return error
+
+
+def warn_deprecated_options(invoked):
+    """
+    Using a deprecated option warns (Larry, 2026-09-10): the engine
+    kept every invocation as (the string typed, the binding it
+    selected), and the binding carries its OptionRule--so a shared
+    option invoked in a neighbouring era, or a spelling two scoped
+    converters both declare, is judged by the rule that actually ran,
+    never by scanning plans for the spelling (Astra D05).  One line
+    per spelling, on stderr.
+    """
+    warned = set()
+    for spelling, binding in invoked:
+        rule = binding.rule
+        if (rule is not None and rule.restriction == 'deprecated'
+                and spelling not in warned):
+            warned.add(spelling)
+            print(f"warning: option {spelling!r} is deprecated",
+                  file=_sys.stderr)
+
+
+class EraState:
+    """One parsing phase's state for this command-line invocation.
+
+    Era describes the phase; this object owns its argument collector and the
+    children summoned by options before their positional arguments are scanned.
+    Neighboring phases can therefore borrow its handlers before scan() runs.
+    Scanning queues a StagedCall; it never executes user converters.
+    """
+    def __init__(self, node, era, config=None):
+        self.node = node
+        self.era = era
+        self.config = config
+        self.converter = converter_for(era.plan)()
+        self.conjured = {}
+
+    def handlers(self):
+        "Options available before this phase starts scanning."
+        return handlers_of(self.converter, self.conjured)
+
+    def _staged_call(self, parser):
+        era = self.era
+        if era.kind == 'head':
+            return StagedCall('era', self.node, parser)
+        if era.kind == 'help':
+            return StagedCall('help', self.node, parser, word=era.word)
+        return StagedCall('command', self.node, parser,
+                           word=era.word, callable=era.callable)
+
+    def _apply_config(self):
+        if not self.config:
+            return
+        # Install deferred config values before scanning. Argv replaces them
+        # at the ordinary destinations, without converting overwritten values.
+        era = self.era
+        owner = self.node if era.kind == 'head' else self.node._children[era.word]
+        section = ConfigSection.from_mapping(
+            era.plan, frozenset(owner._table()), self.config,
+            owner._plan_of, self.node.root.strict)
+        section.apply(self.converter.invocation)
+
+    def _attach_usage(self, error, call):
+        if self.era.kind == 'head':
+            # Precommand failures belong to the program's usage, not a
+            # command whose parsing hasn't started yet.
+            assert error.usage is None
+            error.usage = global_trailer(self.node)
+            error._resolve(self.node.plan)
+        else:
+            call.attach_usage(error)
+
+    def scan(self, state, commands, *, following=None):
+        handlers, dashdash = state.bled or ({}, False)
+        parser = Engine(state.words, self.converter, commands,
+                                dashdash=dashdash, conjured=self.conjured)
+        call = self._staged_call(parser)
+        try:
+            self._apply_config()
+            parser.enter(self.converter)
+            parser.seed(handlers)
+            if following is not None and following.era.backwards:
+                parser.seed(following.handlers())
+            parser._loop()
+            parser.check_required()
+            self.converter.invocation.prepare()
+        except DataError as error:
+            self._attach_usage(error, call)
+            raise
+        state.dashdash = parser.force_positional
+        state.bled = ((parser.handlers, parser.force_positional)
+                      if self.era.forwards else None)
+        state.tried = parser.handlers
+        state.staged.append(call)
+
+
+class StagedCall:
+    """
+    One unit of execution the parcel/scan pass listed: an era (a
+    precommand's converter), a command, or a set's default command.
+    execute() converts its
+    records in token order and calls the converter; the holder's log
+    and the class-as-app env are threaded through.
+    """
+    __slots__ = ('kind', 'node', 'parser',
+                 'immediate', 'word', 'callable', 'done')
+    def __init__(self, kind, node, parser, *, word=None, callable=None):
+        self.kind = kind
+        self.node = node
+        self.parser = parser
+        # Capture the phase's execution policy when staging the call. A default
+        # or ordinary command does not inherit precommand immediacy.
+        self.immediate = (kind == 'help' or
+                          (kind == 'era' and parser.root.invocation.plan.immediate))
+        self.word = word
+        self.callable = callable
+        self.done = False
+
+    def attach_usage(self, e):
+        """
+        A command's error wears its usage line (deepest-command-wins),
+        and its references name the command's parameters--any
+        AppealError's: a CommandError names them too, it just shows
+        no usage.
+        """
+        if isinstance(e, DataError) and e.usage is None:
+            node = self.node
+            e.usage = line_trailer(
+                node, node._children[self.word]._head_usage_units())
+        e._resolve(self.parser.root.invocation.plan)
+
+    def execute(self, holder, env):
+        """Prepare, execute once, then record a successful result."""
+        assert not self.done
+        self.done = True
+
+        invocation = self.parser.root.invocation
+        if invocation.plan.binds is not None:
+            # A previous call constructed the receiver for this method.
+            invocation.plan_self = env.get(invocation.plan.binds)
+
+        warn_deprecated_options(self.parser.invoked)
+        if self.kind == 'command':
+            command = self.node._children[self.word]
+            if command._node_restriction == 'deprecated':
+                print(f"warning: command {self.word!r} is deprecated",
+                      file=_sys.stderr)
+
+        try:
+            result = self.parser.execute()
+        except AppealError as error:
+            self._attach_execution_error(error)
+            raise
+
+        self._record_result(holder, env, result)
+        return result
+
+    def _attach_execution_error(self, error):
+        """Give a failure the usage context belonging to this kind of call."""
+        if self.kind == 'help':
+            return
+        if self.kind == 'command':
+            self.attach_usage(error)
+            return
+        if self.kind == 'era':
+            trailer = global_trailer
+            plan = self.parser.root.invocation.plan
+        else:  # default handler: describe the node, not the handler's signature
+            trailer = overview_trailer
+            plan = self.node.plan
+        if isinstance(error, DataError) and error.usage is None:
+            error.usage = trailer(self.node)
+        error._resolve(plan)
+
+    def _record_result(self, holder, env, result):
+        """Keep constructed receivers for later calls and append the log entry."""
+        if self.kind == 'help':
+            return
+        if self.kind == 'default':
+            holder.instances.append((None, None))
+            return
+
+        plan = self.parser.root.invocation.plan
+        if plan.constructs is not None:
+            env[plan.constructs] = result
+        if self.kind == 'era':
+            instance = result if plan.constructs is not None else None
+            entry = (None, instance)
+        else:  # ordinary command: retain the exact registered callable
+            instance = result if is_class_command(self.callable) else None
+            entry = (self.callable, instance)
+        holder.instances.append(entry)
+
+
+# --8<-- start big license --8<--
+_big_license = """
+big
+Copyright 2022-2026 Larry Hastings
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+# --8<-- end big license --8<--
+
+# --8<-- start big iterator context --8<--
+# --8<-- requires big license --8<--
+
+
+class IteratorContext:
+    "Context object yielded by big.iterator_context."
+
+    def __init__(self, iterator, start, index, is_first, is_last, previous, current, next):
+        self._iterator = iterator
+        self._length = None
+
+        self.start = start
+        self.index = index
+        self.is_first = is_first
+        self.is_last = is_last
+
+        if not is_first:
+            self.previous = previous
+        self.current = current
+        if not is_last:
+            self.next = next
+
+    @property
+    def length(self):
+        if self._length is None:
+            try:
+                self._length = len(self._iterator)
+            except TypeError:
+                # "undefined" means the same thing for every ctx
+                # attribute: it's absent, and hasattr() probes work
+                raise AttributeError('length') from None
+        return self._length
+
+    @property
+    def countdown(self):
+        if self._length is None:
+            try:
+                self._length = len(self._iterator)
+            except TypeError:
+                raise AttributeError('countdown') from None
+        return self.start + self._length - (1 + self.index - self.start)
+
+    def __repr__(self):
+        fields = []
+        for name in ('previous', 'current', 'next'):
+            if hasattr(self, name):
+                fields.append(f"{name}={getattr(self, name)!r}")
+        s = ", ".join(fields)
+        return f'IteratorContext(iterator={self._iterator!r}, start={self.start!r}, index={self.index!r}, is_first={self.is_first!r}, is_last={self.is_last!r}, {s})'
+
+
+def iterator_context(iterator, start=0):
+    """
+    Wraps any iterator, yielding values with a helpful context object.
+
+    Wraps any iterator.  Yields (ctx, o), where o is a value
+    yielded by iterable, and ctx is a "context" variable of type
+    IteratorContext containing metadata about the iteration.
+
+    ctx supports the following attributes:
+
+    * ctx.countdown contains the "opposite" value of ctx.index.
+      The values yielded by ctx.countdown are the same as
+      ctx.index but in reversed order.  If start is 0,
+      and the iterator yields four items, ctx.index will
+      be 0, 1, 2, and 3 in that order, and ctx.countdown
+      will be 3, 2, 1, and 0 in that order.  If start is 3,
+      and the iterator yields four items, ctx.index will
+      be 3, 4, 5, and 6 in that order, and ctx.countdown
+      will be 6, 5, 4, and 3 in that order.  ctx.countdown
+      requires the iterator to support __len__; if it doesn't,
+      ctx.countdown will be undefined, and accessing it will
+      raise AttributeError (so hasattr(ctx, 'countdown') tells
+      you whether it's available).
+    * ctx.current contains the current value yielded by the
+      iterator.   (The same as the 'o' value in the
+      yielded tuple).
+    * ctx.index contains the index of this value.  The first
+      time the iterator yields a value, this will be "start";
+      the second time, it will be start + 1, etc.
+    * ctx.is_first is true for the first value yielded
+      and false otherwise.
+    * ctx.is_last is true for the last value yielded
+      and false otherwise.  (If the iterator only yields
+      one value, is_first and is_last will both be true.)
+    * ctx.length contains the total number of items that
+      will be yielded.  ctx.length requires the iterator to
+      support __len__; if it doesn't, ctx.length will be
+      undefined, and accessing it will raise AttributeError
+      (so hasattr(ctx, 'length') tells you whether it's
+      available).
+    * ctx.next contains the next value to be yielded by this
+      iterator if is_last is False.  If is_last is True,
+      ctx.next will be undefined, and accessing it will
+      raise AttributeError.
+    * ctx.previous contains the previous value yielded, if
+      is_first is false.  If is_first is true, ctx.previous
+      will be undefined, and accessing it will raise
+      AttributeError.
+    """
+    index = start
+
+    # a fresh local sentinel--NOT the module's exported "undefined"
+    # singleton, which is a public value users could legitimately
+    # iterate over.
+    previous = current = next = sentinel = object()
+    is_first = True
+    is_last = False
+
+    i = iter(iterator)
+
+    # what's *this* doing here?
+    # this saves us an "if" statement in the main loop.
+    # also, I suspect using a for loop that you immediately
+    # break out of is cheaper than "try: next = next(i)".
+    for next in i:
+        break
+
+    for o in i:
+        previous = current
+        current = next
+        next = o
+
+        ctx = IteratorContext(iterator, start, index, is_first, False, previous, current, next)
+
+        yield (ctx, current)
+        index += 1
+        is_first = False
+
+    # if the iterator yielded *any* values, yield the final one.
+    # compared by identity: asking the value's __eq__ would let a
+    # promiscuous __eq__ (e.g. unittest.mock.ANY) claim to be the
+    # sentinel, silently swallowing the final value.
+    if next is not sentinel:
+        ctx = IteratorContext(iterator, start, index, is_first, True, current, next, sentinel)
+        yield (ctx, next)
+
+
+# --8<-- end big iterator context --8<--

@@ -7,6 +7,7 @@
 # help-page assembly, usage + error rendering, themes and stylesheets.
 # Lazy -- imported only when help, usage, or an error actually renders.
 
+from . import frontend
 from . import ConfigurationError
 
 
@@ -967,7 +968,6 @@ def help_page_pieces(usage_units, corpus, templates, suppress=(),
 import inspect as _inspect
 import re as _re
 
-from .frontend import Terminal, _is_leaf
 from . import AppealConfigurationError, _r, escaped
 
 
@@ -1311,7 +1311,7 @@ def merge_docs(plan, command_names=None):
                 sub_override = None
                 if o.child.sole_terminal_slot() is not None:
                     top = next(s for s in o.child.slots
-                               if isinstance(s.child, Terminal)
+                               if isinstance(s.child, frontend.Terminal)
                                or s.child.count_terminals())
                     name = o.usage_name if o.usage_name is not None else o.name
                     sub_override = (rowkey + (id(top),),
@@ -1325,7 +1325,7 @@ def merge_docs(plan, command_names=None):
             level.options.append((rowkey, display, anchors, sub))
         for index, s in enumerate(p.slots):
             here = path + (id(s),)
-            if isinstance(s.child, Terminal):
+            if isinstance(s.child, frontend.Terminal):
                 if override is not None:
                     rowkey, display = override
                     namespace.setdefault(s.name, ('argument', rowkey, False))
@@ -1368,7 +1368,7 @@ def merge_docs(plan, command_names=None):
         # the converter behind p's parameter `segment`, or None
         for s in p.slots:
             if s.name == segment:
-                if isinstance(s.child, Terminal):
+                if isinstance(s.child, frontend.Terminal):
                     return None
                 return s.child, path + (id(s),)
         for o in p.options:
@@ -1410,7 +1410,7 @@ def merge_docs(plan, command_names=None):
             for s in q.slots:
                 if s.name == name:
                     found.append(prefix + s.name)
-                if not isinstance(s.child, Terminal):
+                if not isinstance(s.child, frontend.Terminal):
                     search(s.child, qpath + (id(s),), prefix + s.name + '.')
             for o in q.options:
                 if o.name == name:
@@ -1418,7 +1418,7 @@ def merge_docs(plan, command_names=None):
                 if o.child is not None:
                     search(o.child, qpath + (id(o),), prefix + o.name + '.')
         for s in p.slots:
-            if not isinstance(s.child, Terminal):
+            if not isinstance(s.child, frontend.Terminal):
                 search(s.child, path + (id(s),), s.name + '.')
         for o in p.options:
             if o.child is not None:
@@ -1563,7 +1563,7 @@ def merge_docs(plan, command_names=None):
                 # one-positional function collapses to a value option):
                 # the converter's prose documents the row, the same
                 # single-positional rule an argument gets
-                if (len(o.converters) == 1 and not _is_leaf(o.converters[0])
+                if (len(o.converters) == 1 and not frontend.is_leaf(o.converters[0])
                         and _inspect.isfunction(o.converters[0])):
                     given = own_doc_of(o.converters[0])
                     if 'arguments' not in given['requested']:
@@ -1590,7 +1590,7 @@ def merge_docs(plan, command_names=None):
             docs.setdefault(rowkey, _prose(chosen))
             apply(o.child, rowkey, chosen, child_where, False)
         for s in p.slots:
-            if isinstance(s.child, Terminal):
+            if isinstance(s.child, frontend.Terminal):
                 given = replacement(p, path, s.name, where)
                 if given is not None:
                     if given['requested']:

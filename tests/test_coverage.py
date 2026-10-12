@@ -18,6 +18,7 @@ import io
 import os
 import sys
 
+from appeal import backend, converters, frontend
 import appeal
 from appeal import (
     Appeal, AppealConfigurationError, AppealDataError, AppealError,
@@ -42,12 +43,11 @@ def _blocks(text):
 def both(fn, argv, decorations=None):
     "One engine: build the Converter in memory and run it; errors as text."
     import appeal
-    from appeal.backend import build_converters
     plan = build_plan(fn, decorations=decorations)
     word = plan.name.replace('_', '-')
-    cls = build_converters([plan])[plan.key]
+    cls = backend.build_converters([plan])[plan.key]
     try:
-        return ('ok', appeal.execute({word: cls}, [word] + list(argv)))
+        return ('ok', backend.execute({word: cls}, [word] + list(argv)))
     except AppealDataError as e:
         return ('usage', str(e))
 
@@ -413,7 +413,6 @@ def test_run_branches():
 
 
 def test_plan_reprs_and_walkers():
-    from appeal.frontend import Terminal
     def pt(x: int, y: int):
         return (x, y)
     def cmd(a, spot: pt = None, *, verbose=False):
@@ -843,11 +842,10 @@ def test_schema_leaf_fallbacks():
     assert props['s']['anyOf'][0] == {'type': 'string'}
     assert props['spot']['type'] == 'array'
     # an option metavar rename rides along as 'usage'
-    from appeal.frontend import Decorations
     from appeal.schema import describe as describe
     def q(*, level: int = 0):
         return level
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_usage(q, 'level', 'LVL')
     opt = describe(build_plan(q, decorations=d))['options'][0]
     assert (opt['name'], opt['usage']) == ('level', 'LVL')
@@ -894,10 +892,9 @@ def test_valid_counts_are_exact():
     plan = build_plan(before_absorb)
     assert plan.valid_counts == {0} and plan.unbounded_from == 2
     # ...and the user sees the exact set, in Larry's wording
-    from appeal.backend import _count_list
-    assert _count_list(plan.valid_counts, plan.unbounded_from) == \
+    assert backend.count_list(plan.valid_counts, plan.unbounded_from) == \
         '0, or 2 or more'
-    assert _count_list(set(), 1) == '1 or more'
+    assert backend.count_list(set(), 1) == '1 or more'
     app = Appeal(name='ex')
     @app.command()
     def cmd(*, g: ambig = None):
@@ -2294,8 +2291,7 @@ def test_build_uninspectable_converters():
     def f(x: getattr):
         return x
     plan = build_plan(f)
-    from appeal.frontend import Terminal
-    assert isinstance(plan.slots[0].child, Terminal)
+    assert isinstance(plan.slots[0].child, frontend.Terminal)
     def g(*a: getattr):
         return a
     build_plan(g)
@@ -2309,16 +2305,15 @@ def test_build_kwargs_converter_is_group():
     # parameters are operands, and its @app.option declarations
     # deliver options into the kwargs sink (the sink is empty when
     # no options are declared)
-    from appeal.frontend import Terminal
     def kw(a, **kws):
         return (a, kws)
     child = build_plan(lambda x: x, name='outer')  # sanity: a plain leaf
-    assert isinstance(child.slots[0].child, Terminal)
+    assert isinstance(child.slots[0].child, frontend.Terminal)
     def f(x: kw):
         return x
     plan = build_plan(f)
     group = plan.slots[0].child
-    assert not isinstance(group, Terminal)
+    assert not isinstance(group, frontend.Terminal)
     assert group.var_keyword == 'kws'
 
 
@@ -2471,11 +2466,10 @@ def test_build_repeat_group_refusals():
 
 
 def test_build_override_validation_and_names():
-    from appeal.frontend import Decorations
     import functools
     def f(x, *, mode=''):
         return (x, mode)
-    d = Decorations()
+    d = frontend.Decorations()
     # zero strings is LEGAL now (ruled 2026-07-25): the explicit
     # per-parameter unmap--configured, no rule, default fills
     d.add_option(f, 'mode', ())
@@ -2540,12 +2534,11 @@ def test_codegen_forcing_and_flag_default():
     # a skippable group with options: giving one FORCES the group
     # (emitted both dry and live); an overridden flag keeps its
     # own default when absent
-    from appeal.frontend import Decorations
     def g(a=1, *, deep=False):
         return (a, deep)
     def f(x, s: g = None, *, mode=''):
         return (x, s, mode)
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(f, 'mode', ('--loud',), annotation=bool,
                  default=False)
     got = both(f, ['X'], decorations=d)
@@ -2572,10 +2565,9 @@ def test_codegen_scoped_forcing():
 def test_codegen_kwargs_options():
     # @app.option declarations without matching parameters land in
     # **kwargs--and stay out of the call when absent (v1)
-    from appeal.frontend import Decorations
     def f(x, **extras):
         return (x, extras)
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(f, 'zesty', ('--zesty',), annotation=str,
                  default=None)
     got = both(f, ['a', '--zesty', 'yes'], decorations=d)
@@ -2647,11 +2639,10 @@ def test_toy_multisplit_and_bytes_iter():
     # toy_multisplit is snipped into the appeal core (stdlib-only, so
     # the core imports nothing from big); _iterate_over_bytes still
     # rides in for the render side
-    from appeal.converters import toy_multisplit
     from appeal.presentation import _iterate_over_bytes
     assert list(_iterate_over_bytes('ab')) == ['a', 'b']
-    assert toy_multisplit('a,b', ',') == [('a', ','), ('b', '')]
-    assert toy_multisplit(b'a,b', [b',']) == [(b'a', b','), (b'b', b'')]
+    assert converters.toy_multisplit('a,b', ',') == [('a', ','), ('b', '')]
+    assert converters.toy_multisplit(b'a,b', [b',']) == [(b'a', b','), (b'b', b'')]
 
 
 def test_expand_tabs_pins():
@@ -2834,14 +2825,13 @@ def test_vocabulary_validation():
 
 
 def test_process_stream_edges():
-    from appeal.converters import _ProcessStream
     class Cranky(io.StringIO):
         def flush(self):
             raise OSError('nope')
-    ps = _ProcessStream(Cranky('a\nb\n'))
+    ps = converters.ProcessStream(Cranky('a\nb\n'))
     assert list(iter(ps))
     ps.close()                      # the flush error is swallowed
-    assert '_ProcessStream' in repr(ps)
+    assert 'ProcessStream' in repr(ps)
 
 
 # ---------------------------------------------------------------------
@@ -2906,10 +2896,9 @@ def test_completion_compact_short_options():
 
 
 def test_parse_short_options_directly():
-    from appeal.backend import parse_short_options
     from appeal import UsageError
     def carve(s):
-        return list(parse_short_options(s, ('abcde', 'x', 'z')))
+        return list(backend.parse_short_options(s, ('abcde', 'x', 'z')))
     assert carve('-a') == [('a', None)]
     assert carve('-abc') == [('a', None), ('b', None), ('c', None)]
     assert carve('-abxzzz') == [('a', None), ('b', None), ('x', 'zzz')]
@@ -2941,7 +2930,7 @@ def test_parse_short_options_directly():
     # them mid-carve--how the parser handles a bundle whose first
     # option maps its second (-me: -m enters a group registering -e)
     classifiers = [set('m'), set(), set()]
-    carver = parse_short_options('-me', classifiers)
+    carver = backend.parse_short_options('-me', classifiers)
     assert next(carver) == ('m', None)
     classifiers[0].add('e')
     assert next(carver) == ('e', None)
@@ -3453,14 +3442,13 @@ def test_read_sequence_kwargs_option_stays_out():
     # options is refused by read_iterable outright; only a CHILD
     # reaches _read_sequence wearing one.  The mapping read has the
     # same guard, and a test.)
-    from appeal.frontend import Decorations, build_plan
     def kg(a, **kws):
         return (a, kws)
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(kg, 'zesty', ('--zesty',), annotation=str, default=None)
     def h(x, s: kg = None):
         return (x, s)
-    plan = build_plan(h, decorations=d)
+    plan = frontend.build_plan(h, decorations=d)
     got = appeal.read_mapping(plan, {'x': 'X', 's': ['a']})
     assert got == ('X', ('a', {})), got
 
@@ -3602,7 +3590,7 @@ def test_astra_r10_compile_once():
     @app.command()
     def go(value):
         return value
-    with patch.object(backend, '_build_class', wraps=backend._build_class) as build:
+    with patch.object(backend, 'build_class', wraps=backend.build_class) as build:
         app.process(['go', 'first'])
         after_first = build.call_count
         app.process(['go', 'second'])
@@ -4240,10 +4228,9 @@ def test_child_kwargs_options_parity():
     # used as a group: the option is recognized and delivered into
     # the sink, v1-style, on both rungs (regression: v2 once made
     # these converters terminals and dropped the option)
-    from appeal.frontend import Decorations
     def kg(a, **kws):
         return (a, kws)
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(kg, 'zesty', ('--zesty',), annotation=str,
                  default=None)
     def h2(x, s: kg = None):
@@ -4536,10 +4523,9 @@ def test_codegen_absorbing_nonzero_minimum():
 def test_windowed_group_kwargs_options():
     # a *args group carrying **kwargs declarations: windowed
     # delivery works (unlike a plain group's--see the parity pin)
-    from appeal.frontend import Decorations
     def rep(x, *, deep=False, **kws):
         return (x, deep, kws)
-    d = Decorations()
+    d = frontend.Decorations()
     d.add_option(rep, 'zesty', ('--zesty',), annotation=str,
                  default=None)
     def f(*occ: rep):
@@ -4750,7 +4736,7 @@ def test_branch_schema_and_read_edges():
     # filler
     def h(a, *, real: int = 1, **kw):
         return (a, real, kw)
-    d = appeal.Decorations()
+    d = frontend.Decorations()
     d.add_option(h, 'extra', ('--extra',),
                  annotation=str, default=None)
     assert read_mapping(build_plan(h, decorations=d),
@@ -5094,8 +5080,7 @@ def test_backend_nested_chain_value_option_needs_value():
     # no value after it, reports that it needs one (ConjureChainBinding's value
     # branch: the whole chain conjures, then the value is missing)
     import appeal
-    from appeal.backend import build_converters
-    from appeal import build_plan, execute
+    from appeal import build_plan
     def first_child(*, verbose=False):
         return verbose
     def enfant(*, flag: int = 0):
@@ -5104,10 +5089,10 @@ def test_backend_nested_chain_value_option_needs_value():
         return (fc, et)
     def grandparent(p: parent = None):
         return p
-    cls = build_converters([build_plan(grandparent)])[
+    cls = backend.build_converters([build_plan(grandparent)])[
         build_plan(grandparent).key]
     try:
-        execute({'grandparent': cls}, ['grandparent', '--flag'])
+        backend.execute({'grandparent': cls}, ['grandparent', '--flag'])
         assert False, 'expected AppealDataError'
     except appeal.AppealDataError as e:
         assert "option '--flag' requires a value" in str(e), e
@@ -5115,14 +5100,13 @@ def test_backend_nested_chain_value_option_needs_value():
 
 def test_backend_availability_and_counts():
     import appeal
-    from appeal.backend import build_converters
-    from appeal import build_plan, execute
+    from appeal import build_plan
     def run(f, argv):
         plan = build_plan(f)
         word = plan.name.replace('_', '-')
-        cls = build_converters([plan])[plan.key]
+        cls = backend.build_converters([plan])[plan.key]
         try:
-            return ('ok', execute({word: cls}, [word] + list(argv)))
+            return ('ok', backend.execute({word: cls}, [word] + list(argv)))
         except appeal.AppealDataError as e:
             return ('usage', str(e))
     # _valid_counts renders a group option's valid operand counts, including
@@ -5167,54 +5151,50 @@ def test_backend_availability_and_counts():
 
 
 def test_frontend_signature_resolution():
-    from appeal.frontend import signature, build_plan
     def fn(x):
         pass
-    signature(fn)                              # a plain function
+    frontend.signature(fn)                              # a plain function
     class C:
         def m(self, x):
             pass
-    signature(C().m)                           # a bound method
+    frontend.signature(C().m)                           # a bound method
     class Plain:
         pass
-    assert len(signature(Plain).parameters) == 0   # plain class: no params
+    assert len(frontend.signature(Plain).parameters) == 0   # plain class: no params
     class CallInst:
         def __call__(self, x):
             pass
-    signature(CallInst())                      # a callable instance
+    frontend.signature(CallInst())                      # a callable instance
     # subtree_option_keys: every option key in the tree
     def cmd(a, *, v=False):
         pass
-    assert '-v' in build_plan(cmd).subtree_option_keys()
+    assert '-v' in frontend.build_plan(cmd).subtree_option_keys()
 
 
 def test_frontend_parameter_dunders():
-    from appeal.frontend import empty, Parameter
-    assert repr(empty) == '<empty>'                      # _Empty.__repr__
-    k = Parameter.KEYWORD_ONLY
+    assert repr(frontend.empty) == '<empty>'                      # _Empty.__repr__
+    k = frontend.Parameter.KEYWORD_ONLY
     assert repr(k) == 'KEYWORD_ONLY'                     # _Kind.__repr__
     # _Kind.__lt__: orders by ordinal for another kind, else NotImplemented
-    assert isinstance(Parameter.POSITIONAL_ONLY
-                      < Parameter.KEYWORD_ONLY, bool)
+    assert isinstance(frontend.Parameter.POSITIONAL_ONLY
+                      < frontend.Parameter.KEYWORD_ONLY, bool)
     assert k.__lt__(5) is NotImplemented
-    assert "Parameter 'x'" in repr(Parameter('x', k))    # Parameter.__repr__
+    assert "Parameter 'x'" in repr(frontend.Parameter('x', k))    # Parameter.__repr__
 
 
 def test_frontend_reachable_edges():
     import sys
-    from appeal.frontend import (_resolve, build_plan, Plan,
-                                 dereference_annotated, _is_repeat_group)
     # _resolve: a __func__-bearing object with no proxied __code__ and no
     # __self__ (a classmethod object) -> (underlying func, skip-first)
     def plain(cls, x):
         return x
-    func, skip = _resolve(classmethod(plain))
+    func, skip = frontend.resolve(classmethod(plain))
     assert func is plain and skip is True
     # _resolve: a class defining __new__ (with params) but not __init__
     class NewOnly:
         def __new__(cls, x):
             return super().__new__(cls)
-    fn, drop = _resolve(NewOnly)
+    fn, drop = frontend.resolve(NewOnly)
     assert drop is True
     # sole_terminal_slot: a plan with a terminal AND a nested group that
     # itself has a terminal has more than one operand -> not transparent
@@ -5222,33 +5202,32 @@ def test_frontend_reachable_edges():
         return x
     def outer(a: int, b: inner = None):
         return (a, b)
-    top = build_plan(outer)
+    top = frontend.build_plan(outer)
     assert top.sole_terminal_slot() is None
     # clone recurses into nested-group (Plan) slot children
-    assert isinstance(top.clone(), Plan)
+    assert isinstance(top.clone(), frontend.Plan)
     # dereference_annotated short-circuits when 'typing' isn't imported
     saved = sys.modules.pop('typing', None)
     try:
-        assert dereference_annotated(int) is int
+        assert frontend.dereference_annotated(int) is int
     finally:
         if saved is not None:
             sys.modules['typing'] = saved
     # _is_repeat_group: a recipe vocabulary product (split()) is a terminal,
     # not a repeat group
     from appeal import split
-    assert _is_repeat_group(split()) is False
+    assert frontend.is_repeat_group(split()) is False
     # extra_overrides merges into (empty) decoration overrides for a param
     def f(x, y=1):
         return (x, y)
     try:
-        build_plan(f, extra_overrides={'x': []})
+        frontend.build_plan(f, extra_overrides={'x': []})
     except Exception as e:
         assert 'x' in str(e)      # reaches the merge loop, then refuses 'x'
 
 
 def test_frontend_reachable_edges_2():
     import appeal
-    from appeal.frontend import build_plan
     from appeal.load import read_mapping
     # table_entry for a nullary option (a zero-arg converter as a flag)
     def north():
@@ -5265,14 +5244,14 @@ def test_frontend_reachable_edges_2():
     def uses(a: BadCompl = None):
         return a
     try:
-        build_plan(uses)
+        frontend.build_plan(uses)
     except appeal.AppealConfigurationError as e:
         assert 'consumes' in str(e)   # signature unreadable -> arity check path
     # a fold used as a POSITIONAL, fed a scalar (not a list) through the read
     # driver, wraps it as a single occurrence
     def cmd2(tags: appeal.accumulator[str] = []):
         return tags
-    assert read_mapping(build_plan(cmd2), {'tags': 'solo'}) == ['solo']
+    assert read_mapping(frontend.build_plan(cmd2), {'tags': 'solo'}) == ['solo']
     # a zero-width group option whose string the command also owns is
     # refused (Larry, 2026-09-18: no position could tell them apart);
     # the remedy is a remap by path, and then both are reachable
@@ -5281,7 +5260,7 @@ def test_frontend_reachable_edges_2():
     def cmd3(x: zg = None, *, flag=False):
         return (x, flag)
     try:
-        build_plan(cmd3)
+        frontend.build_plan(cmd3)
         assert False
     except AppealConfigurationError as e:
         assert str(e) == ("option '--flag' is declared by 'cmd3' and by its "
@@ -5296,20 +5275,19 @@ def test_frontend_reachable_edges_2():
 
 def test_backend_more_errors():
     import appeal
-    from appeal.backend import build_converter, build_converters
-    from appeal import build_plan, execute
+    from appeal import build_plan
     def both2(fn, argv):
         plan = build_plan(fn)
         word = plan.name.replace('_', '-')
-        cls = build_converters([plan])[plan.key]
+        cls = backend.build_converters([plan])[plan.key]
         try:
-            return ('ok', execute({word: cls}, [word] + list(argv)))
+            return ('ok', backend.execute({word: cls}, [word] + list(argv)))
         except appeal.AppealDataError as e:
             return ('usage', str(e))
     # build_converter: the single-plan convenience wrapper
     def solo(x):
         return x
-    assert build_converter(build_plan(solo)) is not None
+    assert backend.build_converter(build_plan(solo)) is not None
     # an unknown short option inside a bundle
     def f(*, x=False, v=False):
         pass
@@ -5421,14 +5399,13 @@ def test_trailing_reservation_scan_option_kinds():
     # option the converter doesn't own is the scan's boundary.  Driven
     # through a converter-group trailing (the surviving spelling).
     import appeal
-    from appeal import build_plan, execute
-    from appeal.backend import build_converters
+    from appeal import build_plan
     def run(fn, argv):
         plan = build_plan(fn)
         word = plan.name.replace('_', '-')
-        cls = build_converters([plan])[plan.key]
+        cls = backend.build_converters([plan])[plan.key]
         try:
-            return ('ok', execute({word: cls}, [word] + list(argv)))
+            return ('ok', backend.execute({word: cls}, [word] + list(argv)))
         except appeal.AppealDataError as e:
             return ('usage', str(e))
     def absorb(*rest):
@@ -5452,10 +5429,9 @@ def test_trailing_reservation_scan_option_kinds():
 
 def test_backend_execute_edges():
     import appeal
-    from appeal.backend import build_converters
     def mk(fn):
         plan = build_plan(fn)
-        return plan.name.replace('_', '-'), build_converters(
+        return plan.name.replace('_', '-'), backend.build_converters(
             [plan])[plan.key]
     def setup(*, verbose=False): return ('setup', verbose)
     def halt(*, stop=False): return 3 if stop else None
@@ -5464,20 +5440,20 @@ def test_backend_execute_edges():
     _, halt_cls = mk(halt)
     word, go_cls = mk(go)
     # a precommand era runs first, binds its option, then the command runs
-    assert appeal.execute({word: go_cls}, ['-v', word, 'X'],
+    assert backend.execute({word: go_cls}, ['-v', word, 'X'],
                           precommands=[setup_cls]) == ('go', 'X')
     # a precommand returning a nonzero int halts the line
-    assert appeal.execute({word: go_cls}, ['--stop', word, 'X'],
+    assert backend.execute({word: go_cls}, ['--stop', word, 'X'],
                           precommands=[halt_cls]) == 3
     # no precommands and no argv: nothing to do
     try:
-        appeal.execute({}, [])
+        backend.execute({}, [])
         assert False, 'expected UsageError'
     except appeal.UsageError as e:
         assert 'no command given' in str(e)
     # an unknown command word
     try:
-        appeal.execute({word: go_cls}, ['bogus'])
+        backend.execute({word: go_cls}, ['bogus'])
         assert False, 'expected UsageError'
     except appeal.UsageError as e:
         assert 'unknown command' in str(e)
@@ -5515,7 +5491,6 @@ def test_backend_option_value_errors():
 
 def test_init_internal_edges():
     import appeal
-    from appeal.frontend import Plan
     app = appeal.Appeal('p')
     @app.global_command()
     def g(x):
@@ -5651,15 +5626,14 @@ def test_reachable_grind_completion_docs():
 
 def test_init_reachable_edges():
     import appeal, io, contextlib
-    from appeal.frontend import build_plan, Plan
     app = appeal.Appeal('p')
     @app.global_command()
     def g(x):
         "Global doc."
-    assert isinstance(app.plan, Plan)                 # root .plan -> global
+    assert isinstance(app.plan, frontend.Plan)                 # root .plan -> global
     def cmd(a, *, v=False):
         pass
-    assert '-v' in [o.key for _, o in build_plan(cmd).all_options()]
+    assert '-v' in [o.key for _, o in frontend.build_plan(cmd).all_options()]
     # tier 1: doc= overrides the program prose in the listing
     a2 = appeal.Appeal('q', doc="Override.\n\nProse here.")
     @a2.command()
@@ -5962,13 +5936,12 @@ def test_presentation_fiddly_reachable():
     # a shared converter option at slot 0 (nothing before it, an
     # argument after) qualifies with '(before <ARG>)' -- the after-only
     # branch of the position qualifier
-    from appeal.frontend import build_plan
     from appeal.presentation import merge_docs
     def fancy(width, *, dotted=False):
         return (width, dotted)
     def draw(a: fancy = None, mid: int = 0, b: fancy = None):
         return (a, mid, b)
-    quals = [strip_styles(d) for d, _, _ in merge_docs(build_plan(draw))['options']]
+    quals = [strip_styles(d) for d, _, _ in merge_docs(frontend.build_plan(draw))['options']]
     assert any('(before <MID>)' in q for q in quals), quals
     assert any('(after <MID>)' in q for q in quals), quals
     # a nested group inside an option: option_subtree recurses into the
@@ -5991,10 +5964,9 @@ def test_presentation_fiddly_reachable():
 
 def test_internal_helpers_direct():
     # _count_list: 1 / 2 / 3+ count renderings
-    from appeal.backend import _count_list
-    assert _count_list({1}) == '1'
-    assert _count_list({1, 3}) == '1 or 3'
-    assert _count_list({1, 2, 4}) == '1, 2, or 4'
+    assert backend.count_list({1}) == '1'
+    assert backend.count_list({1, 3}) == '1 or 3'
+    assert backend.count_list({1, 2, 4}) == '1, 2, or 4'
     # render_markdown_help(width=None) measures the terminal
     from appeal.presentation import render_markdown_help
     assert 'hi' in render_markdown_help("**hi**", width=None)
