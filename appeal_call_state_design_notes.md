@@ -5,7 +5,7 @@ by implementation checkpoints; the current-status summary below supersedes
 older TODO labels and design decisions in the chronological notes.
 This is not the general delta-review report.
 
-## Current review status — October 11, 2026
+## Current review status — October 12, 2026
 
 - Delta review E01–E09: addressed. E02 and E07 were explicitly reverified and
   closed with permanent regression tests; E08 was implemented in sibling big.
@@ -29,20 +29,153 @@ This is not the general delta-review report.
 - No new production behavior was approved or changed by the documentation
   batch. Future possible lost features or unsettled semantics need discussion.
 
-### Outstanding work after the reader batch
+### Fixed review queue — October 12, 2026
 
-1. Continue the config/argv readability and redundant-work review beyond the
-   completed traversal and reader batches. This is an open review scope, not
-   a list of already-confirmed defects awaiting implementation.
-2. Finish the 0.6.4 public-API migration inventory: constructor/decorator controls,
-   remaining reader differences, presentation APIs, and converter details.
-   Batch straightforward documentation; discuss substantive behavior choices.
-Short-option equals syntax is settled: preserve the literal equals sign and
-document the intentional break from 0.6.4. It is not an outstanding proposal.
+Larry requested a concrete, fully enumerated queue rather than discovering one
+new task on every "commit and next". The previous next-items WERE generated
+during ongoing inspection, not drawn from an undisclosed complete list. This
+queue replaces the broad outstanding-work headings. It is the remaining scope
+of this pass, not a claim that every possible bug in Appeal has been found.
+No implementation in this queue is approved merely by being listed. Discuss
+semantic choices and substantial shapes; batch straightforward fixes/docs.
+Any later discovery must be explicitly added, not silently extend the review.
+
+Q01 — Range validation and NaN. Confirmed behavior difference.
+  Location: converters.py, _RangeValidator.validate.
+  validate_range(0.0, 1.0)('nan') currently returns NaN: neither < nor >
+  comparison succeeds. The 0.6.4 predicate start <= value <= stop rejects it.
+  Verified by executing the old factory body and the current factory. Decide
+  rejection/clamping behavior for NaN and add text/typed-input regressions;
+  do not silently pick a bound for a value with no ordering.
+
+Q02 — Stop inspecting a converter's signature repeatedly. Confirmed duplicate work.
+  Location: frontend.py, Plan.child_for, Build.plan, SignaturePlan.__init__,
+  plus the related option/variadic classification signature probes.
+  child_for computes a signature only to test inspectability; construction
+  then obtains it again. A command with two parameters annotated by the same
+  ordinary converter causes three signature queries for that converter (spied).
+  Carry the resolved result through build-local state, respecting bound methods,
+  explicit signatures, overlays, and uninspectable-callable fallback. Avoid a
+  process-wide cache of potentially mutable callable metadata.
+
+Q03 — Remove the obsolete callable-wiring pass. Strong removal candidate.
+  Location: backend.py, Converter.fixup_converters/_fixup_children,
+  _child_converters, build_converters, and _build_class.fixup_children.
+  Generated classes already carry Plans; Invocation calls the Plan. The separate
+  class.converter callable field appears to be read only by its own recursive
+  wiring guard. Verify consumers, remove this self-maintaining duplicate state
+  and its generated hook, and retain Terminal/ArgumentInstruction converter
+  fields (different meanings, still live). Test nested and class-based calls.
+
+Q04 — Separate static registration analysis from per-call binding. Design proposal.
+  Location: backend.py, _build_class.register, handlers_of, Engine.prepend.
+  Each registration rewalks child Plans to build nested option paths, resolve
+  shadowing and arrange pre-option insertion. handlers_of creates a scratch
+  Engine and discards its instruction stack just to obtain bindings.
+  Prepare the invariant registration description at compilation; per-call work
+  should only create owner-bound instructions/bindings. Use that same description
+  for early option discovery, without a second grammar or scratch full Engine.
+  Preserve dynamic option registration, repeats and backwards sharing.
+
+Q05 — Give _fill_argument a readable structure. Design proposal.
+  Location: backend.py, Engine._fill_argument (about 120 lines).
+  It mixes reserved trailing values, greedy option operands, ordinary leaf
+  operands, repeated-child termination, early-created children, and config
+  Invocation reuse. Separate those responsibilities into named operations while
+  leaving their ordering visible. Reuse the existing ownership/Invocation model;
+  no new parser and no new argument-consumption semantics.
+
+Q06 — Untangle SignaturePlan construction. Design proposal.
+  Location: frontend.py, SignaturePlan.__init__ (about 306 lines).
+  Separate declaration/overlay resolution, parameter-to-slot/option construction,
+  leftover-declaration diagnostics and final analysis. A small build-local object
+  may own the working maps instead of passing them among many helpers. Keep one
+  recursive Plan construction route and the existing override precedence.
+
+Q07 — Organize option finalization and reuse its indexes. Design proposal.
+  Location: frontend.py, Plan.finalize_options (about 142 lines).
+  Separate policy application, spelling/grammar conflict checks, short-letter
+  assignment and sibling-option recognition. Reuse the spelling-to-owner index
+  instead of searching all option pairs for every sibling key; calculate each
+  rule's table entry once where currently called twice in one comprehension.
+  Preserve first-declared precedence and positional-window rules. Batch the
+  associated small redundant-work fixes rather than proposing them separately.
+
+Q08 — Put the call-state specification under the normal test runner.
+  Location: appeal_call_state_spec_tests.py, tests/test_all.py, CI workflows.
+  The 18 specification tests are still marked development-only and CI invokes
+  tests/test_all.py without them. Compare against test_invocation.py, move any
+  unique coverage into the normal suite, and retain the Python-version guard for
+  positional-only syntax. Remove/retire the standalone file only after coverage
+  is accounted for; it should no longer require a separate manual test command.
+
+Q09 — Decide/document nested converter input in iterable/CSV rows.
+  Location: load.py, _Reader.child/sequence; old README 'read_iterable'.
+  0.6.4 docs explicitly describe flat rows for nested converters; v1 expects one
+  nested item per converter. For pair(a:int,b:int) and command(p:pair,x:int), v1
+  rejects [1,2,3] but accepts [[1,2],3]. CSV cannot directly express that nested
+  item. Establish whether to keep the new shape or restore flat-row behavior.
+  An old-checkout execution probe currently fails inside CharmAssembler with an
+  unexpected usage_name keyword; do not present that as a successful old-runtime
+  comparison. The old documented promise is nevertheless clear.
+
+Q10 — Decide what an empty first_row_map means.
+  Location: load.py, read_csv; old Appeal.read_csv.
+  Old code used truthiness: {} selected positional reading. V1 checks None:
+  {} selects heading-name reading with no renames. With headings ['b','a'],
+  row ['B','A'], and callable(a,b), v1 produces ('A','B'); old dispatch would
+  feed positions ('B','A'). Choose and document, without guessing from content.
+  This was deliberately left unchanged when restoring unlisted heading names.
+
+Q11 — Document automatic-option callback migration. Documentation batch.
+  Location: frontend.py, default_options/default_long_option/default_short_option
+  and _PolicyRegistrar; old README callback API.
+  The old callbacks received (app, callable, name, annotation, default); v1 sends
+  (registrar, callable, name) and permits spelling registration, not annotation
+  or default overrides. Give an actual old/new callback example and explain
+  declaring overrides explicitly. No speculative compatibility adapter.
+
+Q12 — Finish constructor-setting migration documentation. Documentation batch.
+  Exact remaining old arguments: help, parent, log_events, option_space_oparg,
+  short_option_equals_oparg, short_option_concatenated_oparg.
+  Explain current help/default_mappings controls and child registration; distinguish
+  removed controls from already-fixed parsing policy. Check whether old controls
+  actually worked (option_space_oparg=False explicitly refused in old code).
+  Keep the settled literal short-option equals rule. Do not restore switches.
+
+Q13 — Finish method/decorator migration documentation. Documentation batch.
+  Exact remaining surfaces: usage, version, error, compute_usage, render_docstring,
+  format_positional_parameter, option_signature, processor, command_method, and
+  app_class(bind_method=...). Describe current help flags/print_version/error
+  raising and class registration where applicable; identify removed introspection
+  and lifecycle entry points without inventing drop-in replacements. Distinguish
+  public documented entry points from old compiler implementation methods.
+  New feature requests uncovered here require a separate explicit decision.
+
+Q14 — Finish the converter/default migration matrix. Bounded verification batch.
+  Compare ordinary annotation-free defaults: str/int/float/bool/complex, None,
+  empty and nonempty list/tuple, and a custom-class instance; positional versus
+  keyword-only. Check explicit @option annotation/default overrides, accumulator
+  element conversion, mapping key/value conversion, and validate's inferred versus
+  explicit type. Existing Option lifecycle, mapping token syntax, counter rename,
+  boolean Validator fixes, split behavior and negative ranges are settled, not
+  reopened. Use old source/tests when old runtime probes fail and disclose that
+  limitation. Record each difference as intentional/documented or a concrete
+  regression; no catch-all compatibility layer.
+
+Q15 — Reconcile stale comments/docs after the refactors. Documentation batch.
+  Concrete examples: Appeal.__init__ still says config is 'Options only, never
+  positionals'; README calls read_iterable an 'argv-style list' without explaining
+  the outer row iterable; generated-converter comments refer to removed standalone
+  compilation and reading callables off annotations; tests mention removed reader
+  wrappers. Correct these along with Q03/Q09/Q11–Q14, and finish the migration
+  checklist instead of leaving a perpetual generic 'inventory open' label.
 
 E01–E09 and the approved recursive Option work are closed. Historical calibration
 questions about pending work and config child construction were resolved by the
 Invocation and consumed-queue changes; they are not additional outstanding tasks.
+Snippet refresh is complete in Appeal 91a8867 and big 25ad4b2. The pre-existing
+big tests/test_all.py modification and unrelated untracked files were not committed.
 
 ## Agreed semantics
 
