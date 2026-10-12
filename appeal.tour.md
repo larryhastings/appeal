@@ -126,7 +126,7 @@ branching on a kind string.
 * `Plan.child_for` classifies each parameter: terminal or group,
   `*args`, option kind.  Builtin generics are handled by feature
   detection (`list[int]`, `X | None`); the `typing` module is not
-  consulted.  `OptionRule.build` does the same for options.  A `Build`
+  consulted.  `OptionRule.build` does the same for options. A `PlanConstructionContext`
   object carries the context (the memo of plans built, the cycle
   stack, the decorations) that every constructor needs--and the
   `overlay`: what the levels above said about this callable's
@@ -135,7 +135,15 @@ branching on a kind string.
   it replaces the callable's own declaration whole; aimed deeper, it
   is handed down as the child's overlay through `child_for` and
   `OptionRule.build`.  A child reached with an overlay gets its own
-  plan (`Build.under`), never the shared memoized one.
+  plan (`PlanConstructionContext.under`), never the shared memoized one.
+* `SignaturePlan.__init__` owns signature-based construction. Its methods read
+  declarations, add parameters in order, reject unmatched declarations, and
+  reserve trailing arguments before initializing and analyzing the Plan.
+  A temporary `SignaturePlanConstructionContext` holds those working collections
+  and a reference to the `PlanConstructionContext`; it does not copy the shared
+  context's fields or perform construction itself. Neither context is retained
+  by the completed Plan. Tuple and inferred-container construction stays in
+  `TuplePlan.__init__` and `ElementsPlan.__init__`.
 * `Plan.finalize_options` assigns option strings: a parameter's long
   option is its name with underscores turned to dashes, and a short
   option is proposed from the first letter and claimed if free.  Within

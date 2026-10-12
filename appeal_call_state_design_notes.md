@@ -103,12 +103,28 @@ and finish with one consolidated migration-documentation batch.
     signatures, classes and inspect fallback, first-read retention after mutation,
     and independent registration declarations. README documents the lifetime rule.
 
-5. Q06 — Untangle SignaturePlan construction. Design proposal.
-    Location: frontend.py, SignaturePlan.__init__ (about 306 lines).
-    Separate declaration/overlay resolution, parameter-to-slot/option construction,
-    leftover-declaration diagnostics and final analysis. A small build-local object
-    may own the working maps instead of passing them among many helpers. Keep one
-    recursive Plan construction route and the existing override precedence.
+5. Q06 — Untangle SignaturePlan construction. CLOSED October 12.
+    Construction remains on SignaturePlan, not an external builder. Its 31-line
+    constructor calls ordinary-named methods to read/distribute declarations,
+    add positional/variadic/option parameters, consume **kwargs declarations,
+    validate leftovers, and reserve trailing arguments before Plan initialization
+    and analysis. Removed the unused aimed_usage set.
+    Build is renamed PlanConstructionContext throughout the frontend. The new
+    SignaturePlanConstructionContext holds a reference to it plus the current
+    signature's temporary work; no inheritance, copied shared-context fields,
+    retained context on the Plan, or external construction class. TuplePlan and
+    ElementsPlan still construct themselves without additional context classes.
+    Existing recursion, Plan reuse, declaration precedence and parsing rules are
+    preserved. Added tests for shared versus isolated child contexts, consumption
+    of dotted/extra declarations, inherited documentation, and reference ownership.
+    Full suite passes, including 98 Invocation tests. Coverage remains 99%.
+    Interleaved smoke benchmark against committed 5b49b49: 100 fresh-process
+    samples per case, five warmups, one pinned CPU. Before/after raw medians (ms):
+    Python 9.599/9.507, import 12.863/13.090, grep 15.232/15.305, git 16.043/16.122.
+    After subtracting each interpreter baseline: import 3.264/3.583,
+    grep 5.633/5.798, git 6.444/6.614. About +0.17 ms incremental CLI overhead;
+    no optimization or alternate fast path added. Temporary baseline worktree
+    removed after comparison.
 
 6. Q07 — Organize option finalization and reuse its indexes. Design proposal.
     Location: frontend.py, Plan.finalize_options (about 142 lines).

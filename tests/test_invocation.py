@@ -24,6 +24,80 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_plan_construction_context_sharing_and_child_declarations(self):
+        def point(x: int, y: int):
+            return x, y
+
+        def line(start: point, end: point):
+            return start, end
+
+        construction = frontend.PlanConstructionContext()
+        inside = construction.within(line)
+        self.assertIs(inside.memo, construction.memo)
+        self.assertIs(inside.decorations, construction.decorations)
+        self.assertEqual(construction.stack, ())
+        self.assertEqual(inside.stack, (line,))
+        shared = inside.plan(point)
+        self.assertIs(inside.under(None).plan(point), shared)
+
+        declarations = {'x': {'usage': 'coordinate'}}
+        specific = inside.under(declarations)
+        self.assertIsNot(specific.memo, inside.memo)
+        self.assertIs(specific.overlay, declarations)
+        changed = specific.plan(point)
+        self.assertIsNot(changed, shared)
+        self.assertEqual(changed.slots[0].usage_name, 'coordinate')
+        self.assertEqual(shared.slots[0].usage_name, 'x')
+        with self.assertRaisesRegex(appeal.ConfigurationError, 'converter cycle'):
+            inside.within(line)
+
+    def test_signature_construction_consumes_declarations_without_copying_context(self):
+        from unittest.mock import patch
+
+        def pair(value: int, other: int, *, mode='plain'):
+            return value, other, mode
+
+        def command(p: pair, *, verbose=False, **extras):
+            return p, verbose, extras
+
+        app = appeal.Appeal(default_mappings=None)
+        app.option('mode', '--mode', restriction='hidden')(pair)
+        app.option('p.mode', '--style', config='style_setting')(command)
+        app.argument('p.value', usage='number')(command)
+        app.argument('p.mode', doc='Parent choice.')(command)
+        app.option('tag', '--tag', annotation=int, default=0)(command)
+        app.command()(command)
+
+        contexts = {}
+        read_declarations = frontend.SignaturePlan.read_declarations
+
+        def record(plan, context, callable):
+            contexts[callable] = context
+            read_declarations(plan, context, callable)
+
+        with patch.object(frontend.SignaturePlan, 'read_declarations', record):
+            result = app.process(['command', '7', '8', '--style', 'blue', '--tag', '11'])
+        self.assertEqual(result.result, ((7, 8, 'blue'), False, {'tag': 11}))
+        for callable in (command, pair):
+            context = contexts[callable]
+            self.assertIsInstance(context.construction, frontend.PlanConstructionContext)
+            self.assertIs(context.construction.decorations, app._decorations)
+            self.assertFalse(hasattr(context, 'memo'))
+            self.assertFalse(hasattr(context, 'decorations'))
+            self.assertEqual(context.option_declarations, {})
+            self.assertEqual(context.usage_names, {})
+            self.assertEqual(context.child_declarations, {})
+
+        plan = app.command('command').plan
+        child = plan.slots[0].child
+        self.assertEqual(child.slots[0].usage_name, 'number')
+        self.assertEqual(child.doc_overrides, {'mode': 'Parent choice.'})
+        self.assertEqual(child.doc_overlaid, frozenset({'mode'}))
+        option = child.options_by_config_key['style_setting']
+        self.assertEqual(option.strings, ('--style',))
+        self.assertIsNone(option.restriction)
+        self.assertEqual(plan.var_keyword, 'extras')
+
     def test_signature_is_read_once_across_plans_and_apps(self):
         from unittest.mock import patch
 

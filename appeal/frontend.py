@@ -526,7 +526,7 @@ class OptionRule:
 
     @staticmethod
     def build(name, strings, explicit, annotation, grammar_default,
-              default, metavar, build, overlay=None):
+              default, metavar, construction, overlay=None):
         """
         One option's rule, from its (annotation, grammar_default) pair--
         the shared engine behind keyword-only parameters, @app.option
@@ -562,7 +562,7 @@ class OptionRule:
             return rule
 
         if converters.is_option(annotation):
-            child = build.under(overlay).method(annotation.option)
+            child = construction.under(overlay).method(annotation.option)
             return finish(Fold(strings, name, (annotation,), default, child))
 
         if (annotation is bool
@@ -630,11 +630,11 @@ class OptionRule:
                 # --position take an int and a float)
                 return OptionRule.build(name, strings, explicit, t,
                                         inspect.Parameter.empty, default,
-                                        metavar, build, overlay)
+                                        metavar, construction, overlay)
             else:
                 value_converters = (str,)
         elif (is_option_group(annotation)
-              or (callable(annotation) and annotation in build.decorations.flattened)):
+              or (callable(annotation) and annotation in construction.decorations.flattened)):
             # a converter with its own grammar--optional parameters
             # and/or options: the option consumes the group's MINIMUM
             # operands inline; inner optional groups enter only when
@@ -645,7 +645,7 @@ class OptionRule:
             # were built undecorated until 2026-09-10, by accident)
             # Explicit flattening also needs a child Plan: its Python parameter
             # names, not just a tuple of positional converters, define the input.
-            child = build.fresh(overlay).plan(annotation)
+            child = construction.fresh(overlay).plan(annotation)
             return finish(GroupOption(strings, name, (annotation,), default,
                                       child))
         elif is_multiparam_converter(annotation):
@@ -1844,14 +1844,14 @@ class Plan:
 
         walk(self)
 
-    def child_for(self, parameter, build, overlay=None):
+    def child_for(self, parameter, construction, overlay=None):
         """
         Decide a positional parameter's child: a Terminal, or a child Plan
         (recursion--the heart of the metaphor).  `overlay` is what this
         callable's decorations said about the converter's parameters,
         by path below this one (`copy.src` -> {'src': ...}).
         """
-        build = build.under(overlay)
+        construction = construction.under(overlay)
         annotation = parameter.annotation
         if annotation is inspect.Parameter.empty:
             default = parameter.default
@@ -1890,9 +1890,9 @@ class Plan:
             # so its ValueError becomes a polite UsageError via convert()
             return Terminal(annotation)
         if converters.is_option(annotation):
-            return OptionValuePlan(annotation, build)
+            return OptionValuePlan(annotation, construction)
         if getattr(annotation, '__origin__', None) is tuple:
-            return TuplePlan(annotation, parameter.name, build)
+            return TuplePlan(annotation, parameter.name, construction)
         if generic_origin(annotation) is not None:
             raise ConfigurationError(
                 f"parameter {_r(parameter.name)}: {_r(annotation)} is only meaningful "
@@ -1913,7 +1913,7 @@ class Plan:
         # probed: pair(a, *rest) fed the whole remaining line--an
         # earlier comment here claimed v1 read these as one-operand
         # terminals; it doesn't.)
-        return build.plan(annotation)
+        return construction.plan(annotation)
 
 
 # THE LEAVES of the annotation tree (Larry, 2026-09-09, v1's list): these
@@ -2410,14 +2410,15 @@ def suggest_paths(slots, options, names):
 _NO_DECORATIONS = Decorations()
 
 
-class Build:
+class PlanConstructionContext:
     """
-    One build's context, threaded through the plan constructors
-    (Larry's design, 2026-09-08--it replaces the memo/stack pair
-    every helper used to pass by hand): the memo of plans already
-    built (a converter reached from several slots is ONE plan), the
-    cycle stack, the app's decorations (@app.option/@app.parameter),
-    its option-string policy, and the top plan's extra declarations.
+    Settings and position while constructing the recursive Plan tree.
+
+    Derived contexts share application declarations, policy and normally the
+    memo of completed Plans. Each carries its own recursion stack and inherited
+    declarations; a child with different declarations gets an isolated memo.
+    SignaturePlanConstructionContext refers to one of these contexts while
+    holding the separate, temporary work for one SignaturePlan constructor.
     """
     __slots__ = ('memo', 'stack', 'decorations', 'default_options', 'app',
                  'extra_overrides', 'overlay')
@@ -2445,17 +2446,18 @@ class Build:
             raise ConfigurationError(
                 f"converter cycle: {cycle} -> "
                 f"{escaped(getattr(callable, '__name__', repr(callable)))}")
-        return Build(self.decorations, self.default_options, self.app,
-                     self.extra_overrides, self.memo, self.stack + (callable,),
-                     self.overlay)
+        return PlanConstructionContext(
+            self.decorations, self.default_options, self.app,
+            self.extra_overrides, self.memo, self.stack + (callable,), self.overlay)
 
     def fresh(self, overlay=None):
         """
         The context for a child that mustn't share a plan: an empty
         memo, and only what was said about THAT child (`overlay`).
         """
-        return Build(self.decorations, self.default_options, self.app,
-                     self.extra_overrides, None, self.stack, overlay)
+        return PlanConstructionContext(
+            self.decorations, self.default_options, self.app,
+            self.extra_overrides, None, self.stack, overlay)
 
     def under(self, overlay):
         """
@@ -2465,8 +2467,9 @@ class Build:
         here--it is about this callable's parameters, not the child's.
         """
         if not overlay:
-            return Build(self.decorations, self.default_options, self.app,
-                         self.extra_overrides, self.memo, self.stack)
+            return PlanConstructionContext(
+                self.decorations, self.default_options, self.app,
+                self.extra_overrides, self.memo, self.stack)
         return self.fresh(overlay)
 
     def plan(self, callable):
@@ -2491,6 +2494,32 @@ class Build:
         return plan
 
 
+class SignaturePlanConstructionContext:
+    """Temporary declarations and results for one SignaturePlan constructor.
+
+    construction is the shared PlanConstructionContext, not a copy of its
+    settings or memo. This object holds only the current signature's work and
+    is not retained by the finished Plan.
+    """
+    __slots__ = ('construction', 'name', 'top', 'signature', 'slots', 'options',
+                 'var_keyword', 'option_declarations', 'usage_names',
+                 'child_declarations', 'doc_overrides', 'doc_overlaid')
+
+    def __init__(self, construction, name, top, signature):
+        self.construction = construction
+        self.name = name
+        self.top = top
+        self.signature = signature
+        self.slots = []
+        self.options = []
+        self.var_keyword = None
+        self.option_declarations = {}
+        self.usage_names = {}
+        self.child_declarations = {}
+        self.doc_overrides = {}
+        self.doc_overlaid = set()
+
+
 class SignaturePlan(Plan):
     """
     A plan read from a callable's signature: positional parameters
@@ -2500,8 +2529,40 @@ class SignaturePlan(Plan):
     """
     __slots__ = ()
 
-    def __init__(self, callable, build, *, name=None, top=False,
+    def __init__(self, callable, construction, *, name=None, top=False,
                  skip_first=False):
+        name = self.validate_callable(callable, name)
+        construction = construction.within(callable)
+        parameters = list(signature(callable).parameters.values())
+        if skip_first:
+            # A method's receiver comes from Invocation, not the command line.
+            parameters = parameters[1:]
+        context = SignaturePlanConstructionContext(
+            construction, name, top, Signature({p.name: p for p in parameters}))
+
+        # Resolve declarations first, then consume them in parameter order.
+        self.read_declarations(context, callable)
+        for parameter in context.signature.parameters.values():
+            self.add_parameter(context, parameter)
+        self.add_extra_options(context)
+        self.validate_declarations(context)
+
+        # Child shapes are now known, so determine trailing reservations before
+        # initializing and analyzing the completed Plan.
+        self.reserve_trailing_arguments(context)
+        super().__init__(callable, name, context.slots, context.options,
+                         context.signature)
+        self.flattened = callable in construction.decorations.flattened
+        self.var_keyword = context.var_keyword
+        self.doc_overrides = context.doc_overrides
+        self.doc_overlaid = frozenset(context.doc_overlaid)
+        self.analyze()
+        if top:
+            self.finalize_options(construction.default_options, construction.app)
+            self.gated = self.mark_barriers(certain=True)
+
+    @staticmethod
+    def validate_callable(callable, name):
         if name is None:
             name = getattr(callable, '__name__', None)
             if not name:
@@ -2517,223 +2578,218 @@ class SignaturePlan(Plan):
             raise ConfigurationError(
                 f"{_r(fn)} is a coroutine function; wrap it in a plain "
                 f"function that calls asyncio.run()")
-        build = build.within(callable)
-        signature = inspect.signature(callable)
-        decorations = build.decorations
-        overrides = {param: list(decls) for param, decls
-                     in decorations.overrides_for(callable).items()}
-        if build.extra_overrides:
-            # per-app declarations delivered directly (the bound
-            # precommand's version/help strings)
-            for param, decls in build.extra_overrides.items():
-                merged = list(overrides.get(param, ()))
+        return name
+
+    def read_declarations(self, context, callable):
+        """Read this callable's declarations, then apply its parent's choices."""
+        construction = context.construction
+        decorations = construction.decorations
+        context.option_declarations.update(
+            (param, list(decls))
+            for param, decls in decorations.overrides_for(callable).items())
+        if construction.extra_overrides:
+            # Program-level declarations, such as the help/version options.
+            for param, decls in construction.extra_overrides.items():
+                merged = list(context.option_declarations.get(param, ()))
                 merged.extend(d for d in decls if d not in merged)
-                overrides[param] = merged
-        usage_names = decorations.usage_for(callable)
-        doc_overrides = decorations.doc_for(callable)
-        # the levels above, by path: what they said about THIS callable's
-        # own parameters replaces what it said for itself (nearer wins,
-        # whole); what they said about deeper ones is handed down.  A
-        # rename or entry aimed from above at a parameter that can name
-        # nothing on the page is refused (checked once the slot exists)
-        overlaid = set()
-        for path, said in build.overlay.items():
+                context.option_declarations[param] = merged
+        context.usage_names.update(decorations.usage_for(callable))
+        context.doc_overrides.update(decorations.doc_for(callable))
+
+        # A parent's direct declaration replaces this callable's own choice.
+        # Deeper paths are distributed after the local ones, so they win too.
+        for path, said in construction.overlay.items():
             first, _, rest = path.partition('.')
             if rest:
                 continue
-            overlaid.add(first)
             if 'options' in said:
-                overrides[first] = list(said['options'])
+                context.option_declarations[first] = list(said['options'])
             if 'usage' in said:
-                usage_names[first] = said['usage']
+                context.usage_names[first] = said['usage']
             if 'doc' in said:
-                doc_overrides[first] = said['doc']
-        # this callable's own dotted paths, and the paths handed down
-        # that go deeper, become each child's overlay
-        below = {}
+                context.doc_overrides[first] = said['doc']
+        self.distribute_child_declarations(context)
+        context.doc_overlaid.update(
+            param for param in context.doc_overrides
+            if 'doc' in construction.overlay.get(param, {}))
+
+    def distribute_child_declarations(self, context):
+        """Remove dotted declarations here and pass their remaining paths down."""
         def hand_down(path, said):
             first, _, rest = path.partition('.')
-            entry = below.setdefault(first, {}).setdefault(rest, {})
+            child = context.child_declarations.setdefault(first, {})
+            entry = child.setdefault(rest, {})
             entry.update(said)
-        for param in list(overrides):
-            if '.' in param:
-                hand_down(param, {'options': overrides.pop(param)})
-        for param in list(usage_names):
-            if '.' in param:
-                hand_down(param, {'usage': usage_names.pop(param)})
-        for param in list(doc_overrides):
-            if '.' in param:
-                hand_down(param, {'doc': doc_overrides.pop(param)})
-        for path, said in build.overlay.items():
+
+        for declarations, field in ((context.option_declarations, 'options'),
+                                    (context.usage_names, 'usage'),
+                                    (context.doc_overrides, 'doc')):
+            for path in list(declarations):
+                if '.' in path:
+                    hand_down(path, {field: declarations.pop(path)})
+        for path, said in context.construction.overlay.items():
             if '.' in path:
-                hand_down(path, said)     # from above: wins over ours
-        # a rename aimed at a parameter of this callable from above, or
-        # by this callable at its own: refused where it can name nothing
-        # (a converter standing for two or more words)--checked below
-        # once the child is known
-        aimed_usage = {p for p in usage_names}
+                hand_down(path, said)
 
-        slots = []
-        options = []
-        has_kwargs = False
+    def add_parameter(self, context, parameter):
+        self.validate_parameter(parameter)
+        kind = parameter.kind
+        if kind in (POSITIONAL_ONLY, POSITIONAL_OR_KEYWORD):
+            self.add_positional(context, parameter)
+        elif kind is VAR_POSITIONAL:
+            self.add_variadic(context, parameter)
+        elif kind is KEYWORD_ONLY:
+            self.add_options(context, parameter)
+        else:
+            # **kwargs receives explicitly declared options absent from the
+            # signature. Build those after the declared parameters are consumed.
+            assert kind is VAR_KEYWORD
+            context.var_keyword = parameter.name
 
-        parameters = list(signature.parameters.values())
-        if skip_first:
-            # a method command: self comes from the environment
-            parameters = parameters[1:]
-        for parameter in parameters:
-            kind = parameter.kind
-            has_default = parameter.default is not inspect.Parameter.empty
+    @staticmethod
+    def validate_parameter(parameter):
+        """Only optional keyword-only parameters may use the 'ignore me' prefix."""
+        if (parameter.name.startswith('_')
+                and not (parameter.kind is KEYWORD_ONLY
+                         and parameter.default is not empty)):
+            raise ConfigurationError(
+                f"{_r(parameter.name)}: the \"ignore me\" leading "
+                f"underscore on a parameter name is only allowed for "
+                f"keyword-only parameters with default values")
 
-            # a leading underscore means "ignore me": no option mapped,
-            # the default fills.  Only an OPTIONAL option can be ignored
-            # (Larry, 2026-09-12, foot down): any other kind of parameter
-            # has to be supplied from the command line, so it can't wear
-            # the underscore
-            if (parameter.name.startswith('_')
-                    and not (kind is inspect.Parameter.KEYWORD_ONLY
-                             and has_default)):
+    def add_positional(self, context, parameter):
+        "Construct one positional slot, consuming its declarations."
+        has_default = parameter.default is not empty
+        aimed = context.child_declarations.pop(parameter.name, None)
+        child = self.child_for(parameter, context.construction, aimed)
+        refuse_aimed_past(context.name, parameter.name, child, aimed)
+        renamed = parameter.name in context.usage_names
+        if renamed and not isinstance(child, Terminal) \
+                and child.sole_terminal_slot() is None:
+            raise ConfigurationError(
+                f"{_r(context.name)}: @argument renames {_r(parameter.name)}, "
+                f"which stands for {child.count_terminals()} words "
+                f"on the command line and so names nothing; "
+                f"rename its converter's parameters instead")
+        context.slots.append(Slot(
+            parameter.name,
+            context.usage_names.pop(parameter.name, parameter.name),
+            child,
+            required=not has_default,
+            default=parameter.default if has_default else NO_DEFAULT,
+            ))
+
+    def add_variadic(self, context, parameter):
+        "Construct the repeated slot using the existing child Plan grammar."
+        annotation = parameter.annotation
+        where = escaped(f"parameter *{parameter.name}")
+        if annotation is inspect.Parameter.empty:
+            child = Terminal(str)
+        else:
+            annotation = dereference_annotated(annotation)
+            if converters.is_option(annotation):
                 raise ConfigurationError(
-                    f"{_r(parameter.name)}: the \"ignore me\" leading "
-                    f"underscore on a parameter name is only allowed for "
-                    f"keyword-only parameters with default values")
-
-            if kind in (inspect.Parameter.POSITIONAL_ONLY,
-                        inspect.Parameter.POSITIONAL_OR_KEYWORD):
-                aimed = below.pop(parameter.name, None)
-                child = self.child_for(parameter, build, aimed)
-                refuse_aimed_past(name, parameter.name, child, aimed)
-                renamed = parameter.name in usage_names
-                if renamed and not isinstance(child, Terminal) \
-                        and child.sole_terminal_slot() is None:
+                    f"{where}: {escaped(annotation.__name__)} is an Option "
+                    f"class; those are only meaningful on options")
+            if getattr(annotation, '__origin__', None) is tuple:
+                # *args: tuple[X, Y, Z] -- each command-line instance
+                # consumes N operands and builds a tuple, so the flat
+                # operand stream chunks by N (six operands -> two
+                # (X, Y, Z) tuples; five -> a "left over" shortfall).
+                # A repeat of the fixed-arity tuple group; converter
+                # and nested-tuple elements ride the ordinary child
+                # logic and just work.
+                child = TuplePlan(annotation, parameter.name, context.construction)
+            elif is_repeat_group(annotation):
+                if not context.top:
                     raise ConfigurationError(
-                        f"{_r(name)}: @argument renames {_r(parameter.name)}, "
-                        f"which stands for {child.count_terminals()} words "
-                        f"on the command line and so names nothing; "
-                        f"rename its converter's parameters instead")
-                slots.append(Slot(
-                    parameter.name,
-                    usage_names.pop(parameter.name, parameter.name),
-                    child,
-                    required=not has_default,
-                    default=parameter.default if has_default else NO_DEFAULT,
-                    ))
+                        f"converter {_r(context.name)}: {where} takes a "
+                        f"multi-parameter converter; windowed "
+                        f"groups on `*args` inside a converter "
+                        f"aren't in the grammar yet")
+                declarations = context.child_declarations.get(parameter.name)
+                child = WindowPlan(
+                    annotation, where, context.construction.under(declarations))
+            else:
+                child = Terminal(leaf_callable(annotation, where))
+        refuse_aimed_past(context.name, parameter.name, child,
+                           context.child_declarations.pop(parameter.name, None))
+        context.slots.append(Slot(
+            parameter.name,
+            context.usage_names.pop(parameter.name, parameter.name),
+            child,
+            required=False,
+            default=NO_DEFAULT,
+            repeat=True,
+            ))
+
+    def add_options(self, context, parameter):
+        "Construct this keyword-only parameter's option rules."
+        has_default = parameter.default is not empty
+        # `default` is the value the parameter gets when the
+        # option isn't given: ALWAYS the parameter's own default
+        # (v1: ungiven kwargs simply aren't passed).  No default
+        # (Larry, 2026-09-10, reversing v1's "options are always
+        # optional"): the option is REQUIRED--the engine refuses a
+        # line without it, before anything runs.
+        default = parameter.default
+        # the *grammar* pair--what kind of option is this, what
+        # converter--normally also comes from the parameter...
+        annotation = parameter.annotation
+        grammar_default = parameter.default
+        declarations = context.option_declarations.pop(parameter.name, None)
+        metavar = context.usage_names.pop(parameter.name, None)
+        aimed = context.child_declarations.pop(parameter.name, None)
+        if declarations is None:
+            rule = OptionRule.build(
+                parameter.name, option_strings(parameter.name),
+                False, annotation, grammar_default, default, metavar,
+                context.construction, aimed)
+            rule.required = not has_default
+            refuse_aimed_past(context.name, parameter.name, rule.child, aimed)
+            context.options.append(rule)
+            return
+        # @app.option maps STRINGS (ruled 2026-07-25, Larry's
+        # arglet style, superseding the July fresh-declaration
+        # rule; confirmed 2026-09-17): the grammar comes from the PARAMETER unless
+        # the declaration overrides it--annotation=/default=
+        # are escape hatches, not obligations.  Blow-away
+        # still applies to the strings (that's how you
+        # suppress an unwanted short), and each call is still
+        # its own rule (v1: go2's --north and --south each map
+        # `direction` through a different converter).
+        for declaration in declarations:
+            if not declaration['strings']:
+                # the explicit unmap: configured, no rule.
+                # Alongside a real declaration it's just
+                # noise, not a veto.
                 continue
+            decl_annotation = declaration['annotation']
+            if decl_annotation is inspect.Parameter.empty:
+                decl_annotation = annotation
+            decl_default = declaration['default']
+            if decl_default is inspect.Parameter.empty:
+                decl_default = grammar_default
+            rule = OptionRule.build(
+                parameter.name, declaration['strings'], True,
+                decl_annotation, decl_default,
+                default, metavar, context.construction, aimed)
+            rule.required = not has_default
+            refuse_aimed_past(context.name, parameter.name, rule.child, aimed)
+            if declaration['config'] is not None:
+                rule.config_key = declaration['config']
+            rule.restriction = declaration['restriction']
+            context.options.append(rule)
 
-            if kind is inspect.Parameter.VAR_POSITIONAL:
-                annotation = parameter.annotation
-                context = escaped(f"parameter *{parameter.name}")
-                if annotation is inspect.Parameter.empty:
-                    child = Terminal(str)
-                else:
-                    annotation = dereference_annotated(annotation)
-                    if converters.is_option(annotation):
-                        raise ConfigurationError(
-                            f"{context}: {escaped(annotation.__name__)} is an Option "
-                            f"class; those are only meaningful on options")
-                    if getattr(annotation, '__origin__', None) is tuple:
-                        # *args: tuple[X, Y, Z] -- each command-line instance
-                        # consumes N operands and builds a tuple, so the flat
-                        # operand stream chunks by N (six operands -> two
-                        # (X, Y, Z) tuples; five -> a "left over" shortfall).
-                        # A repeat of the fixed-arity tuple group; converter
-                        # and nested-tuple elements ride the ordinary child
-                        # logic and just work.
-                        child = TuplePlan(annotation, parameter.name, build)
-                    elif is_repeat_group(annotation):
-                        if not top:
-                            raise ConfigurationError(
-                                f"converter {_r(name)}: {context} takes a "
-                                f"multi-parameter converter; windowed "
-                                f"groups on `*args` inside a converter "
-                                f"aren't in the grammar yet")
-                        child = WindowPlan(annotation, context,
-                                           build.under(below.get(parameter.name)))
-                    else:
-                        child = Terminal(leaf_callable(annotation, context))
-                refuse_aimed_past(name, parameter.name, child,
-                                   below.pop(parameter.name, None))
-                slots.append(Slot(
-                    parameter.name,
-                    usage_names.pop(parameter.name, parameter.name),
-                    child,
-                    required=False,
-                    default=NO_DEFAULT,
-                    repeat=True,
-                    ))
-                continue
-
-            if kind is inspect.Parameter.KEYWORD_ONLY:
-                # `default` is the value the parameter gets when the
-                # option isn't given: ALWAYS the parameter's own default
-                # (v1: ungiven kwargs simply aren't passed).  No default
-                # (Larry, 2026-09-10, reversing v1's "options are always
-                # optional"): the option is REQUIRED--the engine refuses a
-                # line without it, before anything runs.
-                default = parameter.default
-                # the *grammar* pair--what kind of option is this, what
-                # converter--normally also comes from the parameter...
-                annotation = parameter.annotation
-                grammar_default = parameter.default
-                declarations = overrides.pop(parameter.name, None)
-                metavar = usage_names.pop(parameter.name, None)
-                aimed = below.pop(parameter.name, None)
-                if declarations is None:
-                    rule = OptionRule.build(
-                        parameter.name, option_strings(parameter.name),
-                        False, annotation, grammar_default, default, metavar,
-                        build, aimed)
-                    rule.required = not has_default
-                    refuse_aimed_past(name, parameter.name, rule.child, aimed)
-                    options.append(rule)
-                    continue
-                # @app.option maps STRINGS (ruled 2026-07-25, Larry's
-                # arglet style, superseding the July fresh-declaration
-                # rule; confirmed 2026-09-17): the grammar comes from the PARAMETER unless
-                # the declaration overrides it--annotation=/default=
-                # are escape hatches, not obligations.  Blow-away
-                # still applies to the strings (that's how you
-                # suppress an unwanted short), and each call is still
-                # its own rule (v1: go2's --north and --south each map
-                # `direction` through a different converter).
-                for declaration in declarations:
-                    if not declaration['strings']:
-                        # the explicit unmap: configured, no rule.
-                        # Alongside a real declaration it's just
-                        # noise, not a veto.
-                        continue
-                    decl_annotation = declaration['annotation']
-                    if decl_annotation is inspect.Parameter.empty:
-                        decl_annotation = annotation
-                    decl_default = declaration['default']
-                    if decl_default is inspect.Parameter.empty:
-                        decl_default = grammar_default
-                    rule = OptionRule.build(
-                        parameter.name, declaration['strings'], True,
-                        decl_annotation, decl_default,
-                        default, metavar, build, aimed)
-                    rule.required = not has_default
-                    refuse_aimed_past(name, parameter.name, rule.child, aimed)
-                    if declaration['config'] is not None:
-                        rule.config_key = declaration['config']
-                    rule.restriction = declaration['restriction']
-                    options.append(rule)
-                continue
-
-            # every other parameter kind was consumed above, so this one IS
-            # the **kwargs--legal: it exists to receive @app.option
-            # declarations for parameters not in the signature (v1,
-            # probed: absent ones simply aren't passed)
-            assert kind is inspect.Parameter.VAR_KEYWORD
-            has_kwargs = parameter.name
-
-        if overrides and has_kwargs:
+    def add_extra_options(self, context):
+        "Consume remaining option declarations deliverable through **kwargs."
+        if context.option_declarations and context.var_keyword:
             # @app.option declarations for parameters the signature
             # doesn't have: delivered through **kwargs, and omitted
             # from the call entirely when not given (v1, probed)
-            for extra_name in list(overrides):
-                metavar = usage_names.pop(extra_name, None)
-                for declaration in overrides.pop(extra_name):
+            for extra_name in list(context.option_declarations):
+                metavar = context.usage_names.pop(extra_name, None)
+                for declaration in context.option_declarations.pop(extra_name):
                     if not declaration['strings']:
                         raise ConfigurationError(
                             f"@option for {_r(extra_name)}: no option "
@@ -2743,40 +2799,55 @@ class SignaturePlan(Plan):
                     rule = OptionRule.build(
                         extra_name, declaration['strings'], True,
                         declaration['annotation'], declaration['default'],
-                        None, metavar, build)
+                        None, metavar, context.construction)
                     rule.kwargs_delivered = True
                     if declaration['config'] is not None:
                         rule.config_key = declaration['config']
                     rule.restriction = declaration['restriction']
-                    options.append(rule)
+                    context.options.append(rule)
 
-        if usage_names:
-            leftover = ', '.join(_r(n) for n in usage_names)
+    def validate_declarations(self, context):
+        "Reject unmatched declarations after all destinations are known."
+        if context.usage_names:
+            leftover = ', '.join(_r(n) for n in context.usage_names)
             raise ConfigurationError(
-                f"{_r(name)}: @argument names parameter(s) {leftover}, "
-                f"which {_r(name)} doesn't have"
-                f"{suggest_paths(slots, options, usage_names)}")
-        if below:
-            leftover = ', '.join(_r(n) for n in below)
+                f"{_r(context.name)}: @argument names parameter(s) {leftover}, "
+                f"which {_r(context.name)} doesn't have"
+                f"{suggest_paths(context.slots, context.options, context.usage_names)}")
+        if context.child_declarations:
+            leftover = ', '.join(_r(n) for n in context.child_declarations)
             raise ConfigurationError(
-                f"{_r(name)}: a dotted path starts at parameter(s) "
-                f"{leftover}, which {_r(name)} doesn't have"
-                f"{suggest_paths(slots, options, below)}")
-        if overrides:
-            leftover = ', '.join(_r(n) for n in overrides)
+                f"{_r(context.name)}: a dotted path starts at parameter(s) "
+                f"{leftover}, which {_r(context.name)} doesn't have"
+                f"{suggest_paths(context.slots, context.options, context.child_declarations)}")
+        if context.option_declarations:
+            leftover = ', '.join(_r(n) for n in context.option_declarations)
             raise ConfigurationError(
-                f"{_r(name)}: @option names parameter(s) {leftover}, which "
-                f"aren't keyword-only-with-default parameters of {_r(name)}--"
+                f"{_r(context.name)}: @option names parameter(s) {leftover}, which "
+                f"aren't keyword-only-with-default parameters of {_r(context.name)}--"
                 f"and there's no `**kwargs` to deliver them into (v1's rule: "
                 f"such options need a `**kwargs` to land in)")
 
+        # doc= names a parameter this callable has (a converter's
+        # docstring to replace, or a leaf operand's documentation)
+        names = ({slot.name for slot in context.slots}
+                 | {option.name for option in context.options})
+        for param in context.doc_overrides:
+            if param not in names:
+                raise ConfigurationError(
+                    f"{_r(context.name)}: doc= names parameter {_r(param)}, which "
+                    f"{_r(context.name)} doesn't have"
+                    f"{suggest_paths(context.slots, context.options, [param])}")
+
+    def reserve_trailing_arguments(self, context):
+        "Reserve required operands that follow an absorbing converter."
         # uniform end-reservation: a required leaf operand that FOLLOWS an
         # absorbing converter (one that consumes unboundedly -- its own *args)
         # is reserved from the END, so the absorber leaves room for it.  It's
         # a named param, so it's delivered by keyword like any other trailing
         # operand.
         absorbing = False
-        for slot in slots:
+        for slot in context.slots:
             if (absorbing and slot.required
                     and isinstance(slot.child, Terminal)):
                 slot.trailing = True
@@ -2784,28 +2855,6 @@ class SignaturePlan(Plan):
             if slot.repeat or (not isinstance(slot.child, Terminal)
                                and any(s.repeat for s in slot.child.slots)):
                 absorbing = True
-        super().__init__(callable, name, slots, options,
-                         Signature({p.name: p for p in parameters}))
-        self.flattened = callable in decorations.flattened
-        self.var_keyword = has_kwargs or None
-        # doc= names a parameter this callable has (a converter's
-        # docstring to replace, or a leaf operand's documentation)
-        names = {s.name for s in slots} | {o.name for o in options}
-        for param in doc_overrides:
-            if param not in names:
-                raise ConfigurationError(
-                    f"{_r(name)}: doc= names parameter {_r(param)}, which "
-                    f"{_r(name)} doesn't have"
-                    f"{suggest_paths(slots, options, [param])}")
-        self.doc_overrides = doc_overrides
-        # which of those a level ABOVE said (the merge refuses an entry
-        # from that level for the same parameter: documented twice)
-        self.doc_overlaid = frozenset(p for p in overlaid
-                                      if 'doc' in build.overlay.get(p, {}))
-        self.analyze()
-        if top:
-            self.finalize_options(build.default_options, build.app)
-            self.gated = self.mark_barriers(certain=True)
 
 
 class ClassPlan(SignaturePlan):
@@ -2818,8 +2867,8 @@ class ClassPlan(SignaturePlan):
     """
     __slots__ = ('constructs', 'binds')
 
-    def __init__(self, callable, build, *, name=None, binds=None):
-        super().__init__(callable, build, name=name, top=True)
+    def __init__(self, callable, construction, *, name=None, binds=None):
+        super().__init__(callable, construction, name=name, top=True)
         self.constructs = callable.__qualname__
         self.binds = binds
 
@@ -2832,8 +2881,8 @@ class MethodPlan(SignaturePlan):
     """
     __slots__ = ('binds',)
 
-    def __init__(self, callable, build, *, name=None, binds, top=True):
-        super().__init__(callable, build, name=name, top=top, skip_first=True)
+    def __init__(self, callable, construction, *, name=None, binds, top=True):
+        super().__init__(callable, construction, name=name, top=top, skip_first=True)
         self.binds = binds
 
     def __call__(plan, self, args, kwargs):
@@ -2844,9 +2893,9 @@ class OptionValuePlan(MethodPlan):
     "An Option used as an operand: one normal method call produces its value."
     __slots__ = ('factory',)
 
-    def __init__(self, factory, build):
+    def __init__(self, factory, construction):
         self.factory = factory
-        super().__init__(factory.option, build, name=factory.__name__,
+        super().__init__(factory.option, construction, name=factory.__name__,
                          binds=None, top=False)
 
     @property
@@ -2874,14 +2923,14 @@ class BoundInnerPlan(ClassPlan):
     """
     __slots__ = ('attribute',)
 
-    def __init__(self, callable, build, *, name=None, binds):
+    def __init__(self, callable, construction, *, name=None, binds):
         class _Probe:
             pass
         try:
             grammar = callable.__get__(_Probe(), _Probe)
         except Exception:
             grammar = callable
-        super().__init__(grammar, build,
+        super().__init__(grammar, construction,
                          name=name or getattr(callable, '__name__', None),
                          binds=binds)
         self.constructs = callable.__qualname__
@@ -2906,9 +2955,9 @@ class WindowPlan(SignaturePlan):
     __slots__ = ()
     windowed = True
 
-    def __init__(self, callable, context, build):
+    def __init__(self, callable, context, construction):
         # unshared, but keeping what was said about it from above
-        super().__init__(callable, build.fresh(build.overlay))
+        super().__init__(callable, construction.fresh(construction.overlay))
         for slot in self.slots:
             if not isinstance(slot.child, Terminal):
                 raise ConfigurationError(
@@ -2956,7 +3005,7 @@ class TuplePlan(IterablePlan):
     """
     __slots__ = ()
 
-    def __init__(self, annotation, parameter_name, build):
+    def __init__(self, annotation, parameter_name, construction):
         args = getattr(annotation, '__args__', ())
         if Ellipsis in args:
             raise ConfigurationError(
@@ -2975,7 +3024,7 @@ class TuplePlan(IterablePlan):
             slots.append(Slot(
                 element_name,
                 element_name,
-                self.child_for(synthetic, build),
+                self.child_for(synthetic, construction),
                 required=True,
                 default=NO_DEFAULT,
                 ))
@@ -3019,16 +3068,16 @@ def build_plan(callable, name=None, method_of=None,
     never be skipped, so it becomes required; re-analyze if anything
     moved) and the completion-protocol check.
     """
-    build = Build(decorations, default_options, app, extra_overrides)
+    construction = PlanConstructionContext(decorations, default_options, app, extra_overrides)
     wrapped_class = isinstance(getattr(callable, '__wrapped__', None), type)
     if method_of is not None and wrapped_class and hasattr(callable, '__get__'):
-        plan = BoundInnerPlan(callable, build, name=name, binds=method_of)
+        plan = BoundInnerPlan(callable, construction, name=name, binds=method_of)
     elif isinstance(callable, type) or wrapped_class:
-        plan = ClassPlan(callable, build, name=name, binds=method_of)
+        plan = ClassPlan(callable, construction, name=name, binds=method_of)
     elif method_of is not None:
-        plan = MethodPlan(callable, build, name=name, binds=method_of)
+        plan = MethodPlan(callable, construction, name=name, binds=method_of)
     else:
-        plan = SignaturePlan(callable, build, name=name, top=True)
+        plan = SignaturePlan(callable, construction, name=name, top=True)
     if plan.promote_optionality():
         plan.reanalyze()
     plan.validate_completions()
