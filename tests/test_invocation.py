@@ -24,6 +24,46 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_registration_templates_bind_independent_parser_state(self):
+        from collections import deque
+        from unittest.mock import patch
+
+        def connection(host='localhost', *, timeout: int = 30):
+            return host, timeout
+
+        def command(conn: connection, *files: str, verbose=False):
+            return conn, files, verbose
+
+        plan = frontend.build_plan(command)
+        compiled = backend.converter_for(plan)
+        first, second = compiled(), compiled()
+        one = backend.Engine(deque(), first)
+        two = backend.Engine(deque(), second)
+        templates = compiled.instructions
+        first.register(one)
+        second.register(two)
+        self.assertIs(compiled.instructions, templates)
+        self.assertEqual(len(one.stack), len(two.stack))
+        for left, right in zip(one.stack, two.stack):
+            self.assertIsNot(left, right)
+            if isinstance(left, backend.RepeatInstruction):
+                self.assertIsNot(left.items, right.items)
+                for a, b in zip(left.items, right.items):
+                    self.assertIs(a.owner, first)
+                    self.assertIs(b.owner, second)
+            else:
+                self.assertIs(left.owner, first)
+                self.assertIs(right.owner, second)
+
+        conjured = {}
+        with patch.object(backend.Engine, '__init__',
+                          side_effect=AssertionError('no scratch parser')), \
+             patch.object(backend.ArgumentInstruction, '__init__',
+                          side_effect=AssertionError('no operand work')):
+            handlers = backend.handlers_of(first, conjured)
+        self.assertEqual(set(handlers), set(one.handlers))
+        self.assertIs(handlers['--timeout'].target.conjured, conjured)
+
     def test_compiled_converters_call_through_their_plans(self):
         class Point:
             def __init__(self, x: int, y: int):

@@ -177,16 +177,21 @@ first use and caching it on `plan.compiled`.  The class is small.  It
 has:
 
 * `plan`: the existing Plan, including the callable to invoke.
-* `register(self, engine)`: the method that lays down the Plan's
-  **instructions** into an Engine (next section).
+* `instructions`: reusable constructor descriptions for the backend's
+  instructions, computed once from the Plan.
+* `register(self, engine)`: binds those descriptions to this invocation
+  and lays down fresh **instructions** into an Engine (next section).
+* `register_options(self, target)`: registers just the option handlers,
+  without constructing operand work or a throwaway Engine. Both Engine
+  and the lightweight OptionRegistry use the existing binding methods.
 * `invocation` on each instance: where parsed operands and options land.
   Calling the Invocation resolves its arguments and calls through its Plan.
   There is no separate callable-wiring pass or duplicate callable attribute
   on the parser class.
 
-`backend.build_class` writes `register` from the Plan, in memory, once.  There
-is no generated source anymore; the class is built by ordinary Python
-closures.
+`backend.build_class` constructs instruction templates from the Plan once.
+The generated class inherits registration methods from Converter. There is
+no generated source and no repeated Plan traversal during registration.
 
 
 ## 3: The back end, part two: the Engine

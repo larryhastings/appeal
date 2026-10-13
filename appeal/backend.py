@@ -334,6 +334,41 @@ class RepeatInstruction:
         self.items = items
 
 
+class InstructionTemplate:
+    "An instruction's fixed constructor arguments, without an invocation owner."
+    def __init__(self, instruction, *args, **kwargs):
+        self.instruction = instruction
+        self.args = args
+        self.kwargs = kwargs
+
+    def bind(self, owner):
+        return self.instruction(owner, *self.args, **self.kwargs)
+
+    def register_options(self, owner, target):
+        if self.instruction in (OptionInstruction, PreOptionInstruction):
+            self.bind(owner).register(target, overwrite=False)
+
+
+class RepeatTemplate:
+    "Repeated instructions whose mutable instances belong to one parser."
+    def __init__(self, items):
+        self.items = tuple(items)
+
+    def bind(self, owner):
+        return RepeatInstruction([item.bind(owner) for item in self.items])
+
+    def register_options(self, owner, target):
+        for item in self.items:
+            item.register_options(owner, target)
+
+
+class OptionRegistry:
+    "Option bindings and the child instances they may create before operands."
+    def __init__(self, conjured=None):
+        self.handlers = {}
+        self.conjured = {} if conjured is None else conjured
+
+
 def own_shape(converter_cls):
     """
     A converter's own options and required leaf operands, off its plan.
@@ -801,8 +836,8 @@ class Converter:
     Parser frame for a generated command or converter. Its Invocation owns
     the prospective Python call; this frame owns scanning progress and work.
     Each generated subclass holds its Plan; Invocation uses that Plan to
-    call the user's callable. A subclass adds register(self, processor), which pushes
-    its work via processor.prepend([...]) using the self.X factories.
+    call the user's callable. Its compiled instruction templates supply the
+    per-invocation work that register pushes through processor.prepend([...]).
     register is called by the Argument that enters this converter -- never by
     a PreOption (conjuring builds the object but defers its work).
     """
@@ -844,21 +879,12 @@ class Converter:
             values[argument.name] = value
         self.operands_supplied += 1
 
-    # work-item factories -- owner is self, bound implicitly.  A group
-    # operand/option passes its child Converter subclass as its converter;
-    # a leaf passes a plain callable.
-    def Argument(self, name, converter, *, required, trailing=False,
-                 repeat=False):
-        return ArgumentInstruction(self, name, converter, required=required,
-                                   trailing=trailing, repeat=repeat)
-    def Option(self, name, converter, rule, *strings):
-        return OptionInstruction(self, name, converter, strings, rule)
-    def PreOption(self, string, name, slot, converter_cls, rule,
-                  converter=None, factory=None, chain=None):
-        return PreOptionInstruction(self, string, name, slot, converter_cls,
-                                    rule, converter, factory, chain)
-    def Repeat(self, items):
-        return RepeatInstruction(items)
+    def register(self, engine):
+        engine.prepend([item.bind(self) for item in self.instructions])
+
+    def register_options(self, target):
+        for item in self.instructions:
+            item.register_options(self, target)
 
     def __call__(self):
         """
@@ -873,7 +899,7 @@ class Converter:
             raise UsageError(str(error), param=error.param) from None
 
 
-class Engine:
+class Engine(OptionRegistry):
     """
     One era's scanner and executor.  parse() parcels the era's tokens
     onto its converters--structural errors (counts, unknown options, a
@@ -889,16 +915,12 @@ class Engine:
     uses the prepared records, not a saved copy of the command line.
     """
     def __init__(self, argv, root, commands=(), dashdash=False, conjured=None):
+        super().__init__(conjured)
         self.words = argv              # shared deque of unclaimed tokens
         self.stack = []                 # instructions, top at the END:
                                         # push = extend(reversed(items)),
                                         # pop = pop(); only the top (and
                                         # the one beneath) is ever examined
-        self.handlers = {}
-        self.conjured = {} if conjured is None else conjured    # slot -> the
-                                        # instance an option summoned early;
-                                        # shared with the handlers harvested
-                                        # for an era before this one
         self.force_positional = dashdash    # `--` seen: no later token in
                                         # THIS era is an option.  Era-scoped
                                         # (Larry, 2026-09-08, click-style);
@@ -1347,10 +1369,9 @@ def handlers_of(converter, conjured):
     bindings target the converter itself, and conjure into `conjured`,
     the stash the converter's own era will read from.
     """
-    scratch = Engine(deque(), converter, conjured=conjured)
-    converter.register(scratch)         # registers the options (prepend
-    return scratch.handlers             # does that eagerly); the stack is
-                                        # discarded with the scratch engine
+    target = OptionRegistry(conjured)
+    converter.register_options(target)
+    return target.handlers
 
 
 def halts(result):
@@ -1514,76 +1535,77 @@ def build_class(plan, classes):
     # 2026-09-18): it has no position to be told apart by.
     own_strings = {s for o in plan.options for s in o.strings}
 
-    def register(self, processor):
-        items = []
-        for name, conv, strings, rule in option_specs:
-            items.append(self.Option(name, conv, rule, *strings))
-        boundary = len(items)   # a conjurable slot's PreOption inserts here:
-                                # after the last required-or-group slot (so it
-                                # leaps over optional leaves to reach its slot)
-        for slot in plan.slots:
-            req = slot.default is frontend.NO_DEFAULT        # intrinsic, not promoted
-            if isinstance(slot.child, frontend.Terminal):
-                conv = slot.child.converter             # the plan's, resolved
-                if slot.repeat:                         # *args of a leaf
-                    items.append(self.Repeat([
-                        self.Argument(slot.name, conv, required=False, repeat=True)]))
-                    boundary = len(items)
-                    continue
-                items.append(self.Argument(slot.name, conv,
-                                           required=req,
-                                           trailing=slot.trailing))
-                if req:
-                    boundary = len(items)
-                continue
-            # a converter group -- reference the child class
-            childcls = classes[slot.child.key]
-            preopts = []
-            for o in slot.child.options:        # flat recognition: the rule
-                conjure = o.conjure             # says whether naming it may
-                if conjure is None:             # conjure the group, and how
-                    continue
-                for s in o.strings:
-                    if s in own_strings:        # shadowed: the command owns it
-                        continue
-                    preopts.append(self.PreOption(
-                        s, o.name, slot.name, childcls, o, **conjure))
-            if slot.repeat:                             # windowed *args
-                items.append(self.Repeat(
-                    preopts + [self.Argument(slot.name, childcls, required=False,
-                                            repeat=True)]))
+    items = []
+    for name, conv, strings, rule in option_specs:
+        items.append(InstructionTemplate(
+            OptionInstruction, name, conv, strings, rule))
+    boundary = len(items)   # a conjurable slot's PreOption inserts here:
+                            # after the last required-or-group slot (so it
+                            # leaps over optional leaves to reach its slot)
+    for slot in plan.slots:
+        req = slot.default is frontend.NO_DEFAULT        # intrinsic, not promoted
+        if isinstance(slot.child, frontend.Terminal):
+            conv = slot.child.converter             # the plan's, resolved
+            if slot.repeat:                         # *args of a leaf
+                items.append(RepeatTemplate([
+                    InstructionTemplate(ArgumentInstruction, slot.name, conv,
+                                        required=False, repeat=True)]))
                 boundary = len(items)
                 continue
-            # recurse into the child's OWN positional-slot groups, so a
-            # grandchild's option (--flag buried under positional slots) is
-            # advertised up front -- with a chain that conjures the whole path
-            # when it fires (discretionary).
-            def _nest(child_plan, chain):
-                for sub in child_plan.slots:
-                    if isinstance(sub.child, frontend.Terminal) or sub.repeat:
-                        continue
-                    subcls = classes[sub.child.key]
-                    subchain = chain + [(sub.name, subcls)]
-                    for o in sub.child.options:
-                        conjure = o.conjure
-                        if conjure is None:
-                            continue
-                        for s in o.strings:
-                            if s in own_strings:
-                                continue
-                            preopts.append(self.PreOption(
-                                s, o.name, sub.name, subcls, o,
-                                chain=subchain, **conjure))
-                    _nest(sub.child, subchain)
-            _nest(slot.child, [(slot.name, childcls)])
-            for k, pre in enumerate(preopts):           # leap over optionals
-                items.insert(boundary + k, pre)
-            items.append(self.Argument(slot.name, childcls, required=req))
+            items.append(InstructionTemplate(ArgumentInstruction, slot.name, conv,
+                                             required=req,
+                                             trailing=slot.trailing))
+            if req:
+                boundary = len(items)
+            continue
+        # a converter group -- reference the child class
+        childcls = classes[slot.child.key]
+        preopts = []
+        for o in slot.child.options:        # flat recognition: the rule
+            conjure = o.conjure             # says whether naming it may
+            if conjure is None:             # conjure the group, and how
+                continue
+            for s in o.strings:
+                if s in own_strings:        # shadowed: the command owns it
+                    continue
+                preopts.append(InstructionTemplate(PreOptionInstruction,
+                    s, o.name, slot.name, childcls, o, **conjure))
+        if slot.repeat:                             # windowed *args
+            items.append(RepeatTemplate(
+                preopts + [InstructionTemplate(
+                    ArgumentInstruction, slot.name, childcls,
+                    required=False, repeat=True)]))
             boundary = len(items)
+            continue
+        # recurse into the child's OWN positional-slot groups, so a
+        # grandchild's option (--flag buried under positional slots) is
+        # advertised up front -- with a chain that conjures the whole path
+        # when it fires (discretionary).
+        def _nest(child_plan, chain):
+            for sub in child_plan.slots:
+                if isinstance(sub.child, frontend.Terminal) or sub.repeat:
+                    continue
+                subcls = classes[sub.child.key]
+                subchain = chain + [(sub.name, subcls)]
+                for o in sub.child.options:
+                    conjure = o.conjure
+                    if conjure is None:
+                        continue
+                    for s in o.strings:
+                        if s in own_strings:
+                            continue
+                        preopts.append(InstructionTemplate(PreOptionInstruction,
+                            s, o.name, sub.name, subcls, o,
+                            chain=subchain, **conjure))
+                _nest(sub.child, subchain)
+        _nest(slot.child, [(slot.name, childcls)])
+        for k, pre in enumerate(preopts):           # leap over optionals
+            items.insert(boundary + k, pre)
+        items.append(InstructionTemplate(
+            ArgumentInstruction, slot.name, childcls, required=req))
+        boundary = len(items)
 
-        processor.prepend(items)
-
-    dct = {'register': register, 'trailing': n_trailing(plan),
+    dct = {'instructions': tuple(items), 'trailing': n_trailing(plan),
            '__module__': __name__, 'plan': plan}
     return type(f'Converter_{plan.name}', (Converter,), dct)
 

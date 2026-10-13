@@ -146,15 +146,17 @@ and finish with one consolidated migration-documentation batch.
     function/class converters, repeated calls, and the absence of duplicate
     callable state. Full suite passes, including 99 Invocation tests.
 
-8. Q04 — Separate static registration analysis from per-call binding. Design proposal.
-    Location: backend.py, build_class.register, handlers_of, Engine.prepend.
-    Each registration rewalks child Plans to build nested option paths, resolve
-    shadowing and arrange pre-option insertion. handlers_of creates a scratch
-    Engine and discards its instruction stack just to obtain bindings.
-    Prepare the invariant registration description at compilation; per-call work
-    should only create owner-bound instructions/bindings. Use that same description
-    for early option discovery, without a second grammar or scratch full Engine.
-    Preserve dynamic option registration, repeats and backwards sharing.
+8. Q04 — Separate static registration analysis from per-call binding. CLOSED October 12.
+    build_class now walks the Plan once, storing InstructionTemplate and
+    RepeatTemplate descriptions on the generated class. Converter.register binds
+    fresh instructions to each invocation without rewalking the Plan. Removed
+    the now-unused Converter instruction factories. handlers_of uses a small
+    OptionRegistry and register_options, not a scratch Engine or operand stack.
+    Engine shares the registry initialization; both paths use the existing
+    instruction binding methods. No new parsing rules or scoped-option-specific
+    abstractions. Existing scoped-option behavior is still present pending its
+    separate removal. Added isolation/option-only registration regression
+    coverage; the tour describes the new structure.
 
 9. Q05 — Give _fill_argument a readable structure. Design proposal.
     Location: backend.py, Engine._fill_argument (about 120 lines).
