@@ -215,13 +215,7 @@ def check(make, drives, **kw):
 
 TRON_CONFIG = {'jobs': 4, 'deploy': {'region': 'eu'}, 'db': {'url': 'postgres://db'}}
 
-TRON = [
-    ([], 2,
-     '',
-     "error: no command specified\n\nusage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]\n            [-j|--jobs <JOBS>] <COMMAND>\n(run 'tron help' for a list of commands)\n",
-     [('tron', False, 4)]),
-    (['-h'], 0,
-     """\
+TRON_HELP = """\
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
 
@@ -249,7 +243,29 @@ db        Database things.
 sync-all  Sync everything (the old spelling of sync).  (deprecated)
 version   Print the program's version.
 help      Print usage documentation on a specific subject.
-""",
+"""
+
+TRON = [
+    ([], 2, '', """\
+error: no command specified
+
+usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
+            [-j|--jobs <JOBS>] <COMMAND>
+
+=========
+Commands:
+=========
+
+status    Show what's running.
+run       Run a command inside the container.
+deploy    Deploy to a target.
+db        Database things.
+sync-all  Sync everything (the old spelling of sync).  (deprecated)
+version   Print the program's version.
+help      Print usage documentation on a specific subject.
+""", []),
+    (['-h'], 0,
+     TRON_HELP,
      '',
      []),
     (['help', 'db'], 0,
@@ -352,7 +368,6 @@ Options
 error: unknown command 'psuh' of 'tron db'
 
 usage: tron db [-h|--help] [-u|--url <URL>] [<COMMAND>]
-(run 'tron help db' for a list of commands)
 """,
      []),
     (['bogus'], 2,
@@ -362,7 +377,6 @@ error: unknown command 'bogus'
 
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
-(run 'tron help' for a list of commands)
 """,
      []),
     (['stauts'], 2,
@@ -372,7 +386,6 @@ error: unknown command 'stauts' (did you mean 'status'?)
 
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
-(run 'tron help' for a list of commands)
 """,
      []),
     (['sync-all'], 0,
@@ -388,11 +401,11 @@ warning: command 'sync-all' is deprecated
     (['--jobs', 'many', 'status'], 2,
      '',
      """\
-error: invalid value for 'jobs': 'many' (invalid literal for int() with base 10: 'many')
+error: invalid value for 'jobs': 'many' (invalid literal for int() with base
+10: 'many')
 
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
-(run 'tron help' for a list of commands)
 """,
      []),
     (['status', 'extra'], 2,
@@ -410,7 +423,6 @@ error: unknown option '--loud'
 
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
-(run 'tron help' for a list of commands)
 """,
      []),
     (['help', 'deploy'], 0,
@@ -440,7 +452,6 @@ error: option '-v' can't be used here; it goes before the command
 
 usage: tron [-h|--help [<SUBJECT>]] [--version] [-v|--verbose]
             [-j|--jobs <JOBS>] <COMMAND>
-(run 'tron help' for a list of commands)
 """,
      []),
 ]
@@ -502,7 +513,8 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
     (['http://a/1', '--retries', 'x'], 2,
      '',
      """\
-error: invalid value for 'retries': 'x' (invalid literal for int() with base 10: 'x')
+error: invalid value for 'retries': 'x' (invalid literal for int() with base
+10: 'x')
 
 usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
           [-r|--retries <RETRIES>] [--quiet] <URL> [<MORE>...]
@@ -538,13 +550,7 @@ usage: dl [-h|--help] [--version] [-o|--out <OUT>] [-q|--quality <QUALITY>]
      []),
 ]
 
-TOOL = [
-    ([], 2,
-     '',
-     "error: no command specified\n\nusage: tool [-h|--help [<SUBJECT>]] [-v|--verbose] <COMMAND>\n(run 'tool help' for a list of commands)\n",
-     [('Tool', False)]),
-    (['-h'], 0,
-     """\
+TOOL_HELP = """\
 usage: tool [-h|--help [<SUBJECT>]] [-v|--verbose] <COMMAND>
 
 A tool built from a class.
@@ -563,7 +569,24 @@ Commands
 add   Add two numbers.
 Db    A database, named.
 help  Print usage documentation on a specific subject.
-""",
+"""
+
+TOOL = [
+    ([], 2, '', """\
+error: no command specified
+
+usage: tool [-h|--help [<SUBJECT>]] [-v|--verbose] <COMMAND>
+
+=========
+Commands:
+=========
+
+add   Add two numbers.
+Db    A database, named.
+help  Print usage documentation on a specific subject.
+""", []),
+    (['-h'], 0,
+     TOOL_HELP,
      '',
      []),
     (['-v', 'add', '1', '2'], 0,
@@ -578,13 +601,23 @@ help  Print usage documentation on a specific subject.
      '',
      '',
      [('Tool', False), ('Db', 'main'), ('wipe', 'main', True)]),
-    (['Db', 'main'], 0,
+    (['Db', 'main'], 2,
      '',
-     '',
-     [('Tool', False), ('Db', 'main')]),
+     """\
+error: no command specified
+
+usage: tool Db [-h|--help] <NAME> <COMMAND>
+
+=========
+Commands:
+=========
+
+wipe  Wipe it.
+""",
+     []),
     (['help', 'Db'], 0,
      """\
-usage: tool Db [-h|--help] <NAME> [<COMMAND>]
+usage: tool Db [-h|--help] <NAME> <COMMAND>
 
 A database, named.
 
@@ -651,7 +684,7 @@ usage: tool add [-h|--help] <A> <B>
      """\
 error: missing argument 'name'
 
-usage: tool Db [-h|--help] <NAME> [<COMMAND>]
+usage: tool Db [-h|--help] <NAME> <COMMAND>
 """,
      []),
 ]
@@ -702,7 +735,9 @@ def test_class_shaped_program():
     # the parent's instance, cycling runs several commands on one
     # instance; no <SELF> anywhere on the pages
     app = check(tool_program, TOOL)
-    instances = app.process(['-v', 'Db', 'main', 'wipe']).instances
+    proc = appeal.Processor(app)
+    proc(['-v', 'Db', 'main', 'wipe'])
+    instances = proc.instances
     assert [(getattr(c, '__name__', c), type(i).__name__) for c, i in instances] == \
         [(None, 'NoneType'), (None, 'Tool'), ('Db', 'Db'), ('wipe', 'NoneType')]
     assert instances[1][1].verbose is True and instances[2][1].name == 'main'

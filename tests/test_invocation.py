@@ -24,6 +24,504 @@ def observe(function):
 
 
 class InvocationTests(unittest.TestCase):
+    def test_shared_option_work_belongs_to_its_era_not_its_scanner(self):
+        for base in (appeal.Option, appeal.MultiOption):
+            events = []
+            class Record(base):
+                def __init__(self, default=None):
+                    events.append('construct')
+                def option(self, name):
+                    events.append(('option', name))
+                    self.name = name
+                def __call__(self):
+                    events.append('finalize')
+                    return self.name
+            app = appeal.Appeal(name='tool', default_mappings=None)
+            @app.precommand(immediate=True, share=True)
+            def early(*, help=False):
+                events.append(('help', help))
+                if help:
+                    raise SystemExit(0)
+            @app.precommand()
+            def ordinary(*, record: Record = None):
+                events.append(('ordinary', record))
+            with self.subTest(base=base):
+                with self.assertRaises(SystemExit):
+                    app.process(['--record', 'a', '--help', '--unknown'])
+                self.assertEqual(events, [('help', True)])
+                events.clear()
+                with self.assertRaises(appeal.UsageError):
+                    app.process(['--record', 'a', '--unknown'])
+                self.assertEqual(events, [('help', False)])
+                events.clear()
+                app.process(['--record', 'a', '--record', 'b'])
+                self.assertEqual(events[0], ('help', False))
+                self.assertEqual([e for e in events if isinstance(e, tuple)],
+                                 [('help', False), ('option', 'a'), ('option', 'b'),
+                                  ('ordinary', 'b')])
+                self.assertEqual(events.count('construct'), 2 if base is appeal.Option else 1)
+                self.assertEqual(events.count('finalize'), 1)
+
+    def test_shared_leaf_conversions_wait_for_their_own_era(self):
+        events = []
+        def number(text):
+            events.append(('number', text))
+            return int(text)
+        app = appeal.Appeal(name='tool', default_mappings=None)
+        @app.precommand(immediate=True, share=True)
+        def early(*, help=False):
+            events.append(('help', help))
+            if help:
+                raise SystemExit(0)
+        @app.precommand()
+        def ordinary(*, n: number = 0):
+            events.append(('ordinary', n))
+        with self.assertRaises(SystemExit):
+            app.process(['-n', 'bad', '--help'])
+        self.assertEqual(events, [('help', True)])
+        events.clear()
+        with self.assertRaises(appeal.UsageError):
+            app.process(['-n', 'bad', '-n', '3'])
+        self.assertEqual(events, [('help', False), ('number', 'bad')])
+        events.clear()
+        app.process(['-n', '2', '-n', '3'])
+        self.assertEqual(events, [('help', False), ('number', '2'),
+                                  ('number', '3'), ('ordinary', 3)])
+
+    def test_explicit_option_replaces_configured_occurrence(self):
+        events = []
+        def connection(host='localhost', *, timeout=0):
+            events.append((host, timeout))
+            return host, timeout
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def command(*, conn: connection = None):
+            return conn
+        for configured in ({'host': 'configured', 'timeout': 9},
+                           {'host': 'configured', 'unknown': 'discarded'}, None):
+            app.config = {'command': {'conn': configured}}
+            self.assertEqual(app.process(['command', '--conn', '--timeout', '5']),
+                             ('localhost', 5))
+        app.config = {'command': {'conn': {'host': 'configured', 'timeout': 9}}}
+        self.assertEqual(app.process(['command']), ('configured', 9))
+        self.assertEqual(app.process(['command', '--conn']), ('localhost', 0))
+        self.assertEqual(app.process(['command', '--conn', 'foo', '--conn', 'bar', '--timeout', '5']),
+                         ('bar', 5))
+        with self.assertRaises(appeal.UsageError):
+            app.process(['command', '--timeout', '5'])
+        self.assertNotIn('--timeout', app.complete(['command'], '--'))
+        self.assertIn('--timeout', app.complete(['command', '--conn'], '--'))
+
+    def test_replaced_option_does_not_inherit_required_inputs_or_repetition(self):
+        def required(host, *, timeout=0):
+            return host, timeout
+        app = appeal.Appeal(config={'command': {'conn': {'host': 'configured'}}},
+                            default_mappings=None)
+        @app.command()
+        def command(*, conn: required = None):
+            return conn
+        with self.assertRaises(appeal.UsageError):
+            app.process(['command', '--conn'])
+        def connection(*hosts, timeout=0):
+            return hosts, timeout
+        other = appeal.Appeal(config={'command': {'conn': {'hosts': ['configured'], 'timeout': 9}}},
+                              default_mappings=None)
+        @other.command()
+        def command(*, conn: connection = None):
+            return conn
+        self.assertEqual(other.process(['command']), (('configured',), 9))
+        self.assertEqual(other.process(['command', '--conn', '--timeout', '5']), ((), 5))
+        self.assertEqual(other.process(['command', '--conn', 'new']), (('new',), 0))
+
+    def test_configured_args_append_without_shifting_named_operands(self):
+        values = {'a': '1', 'b': '2', 'c': '3', 'args': ['4', '5', '6']}
+        app = appeal.Appeal(config={'command': values}, default_mappings=None)
+        @app.command()
+        def command(a, b, c, *args):
+            return a, b, c, args
+        for argv, expected in (([], ('1', '2', '3', ('4', '5', '6'))),
+                               (['x', 'y'], ('x', 'y', '3', ('4', '5', '6'))),
+                               (['x', 'y', 'z', 'w'], ('x', 'y', 'z', ('4', '5', '6', 'w')))):
+            with self.subTest(argv=argv):
+                self.assertEqual(app.process(['command', *argv]), expected)
+                self.assertEqual(app.process(['command', *argv]), expected)
+        self.assertEqual(values['args'], ['4', '5', '6'])
+
+    def test_configured_repeated_converters_keep_separate_option_ownership(self):
+        calls = []
+        def item(name, *, token: str):
+            calls.append((name, token))
+            return name, token
+        config = {'command': {'items': [{'name': 'old', 'token': 'configured'}]}}
+        app = appeal.Appeal(config=config, default_mappings=None)
+        @app.command()
+        def command(*items: item):
+            return items
+        self.assertEqual(app.process(['command', '--token', 'new-token', 'new']),
+                         (('old', 'configured'), ('new', 'new-token')))
+        self.assertEqual(calls, [('old', 'configured'), ('new', 'new-token')])
+        with self.assertRaises(appeal.UsageError):
+            app.process(['command', 'new'])
+
+    def test_configured_args_do_not_take_reserved_trailing_operands(self):
+        def sources(*paths):
+            return paths
+        app = appeal.Appeal(config={'copy': {'src': {'paths': ['configured']}}},
+                            default_mappings=None)
+        @app.command()
+        def copy(src: sources, destination, mode='normal'):
+            return src, destination, mode
+        self.assertEqual(app.process(['copy', 'A']), (('configured',), 'A', 'normal'))
+        self.assertEqual(app.process(['copy', 'A', 'B', 'C']),
+                         (('configured', 'A'), 'B', 'C'))
+
+    def test_configured_typed_args_and_invalid_collections(self):
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def command(*numbers: int):
+            return numbers
+        app.config = {'command': {'numbers': [1, 2]}}
+        self.assertEqual(app.process(['command', '3']), (1, 2, 3))
+        for invalid in ('123', {'value': 1}, None):
+            app.config = {'command': {'numbers': invalid}}
+            with self.subTest(invalid=invalid), self.assertRaises(appeal.DataError):
+                app.process(['command'])
+        app.config = {'command': {'numbers': ['bad']}}
+        with self.assertRaises(appeal.DataError) as caught:
+            app.process(['command', '3'])
+        self.assertIn('numbers[0]', str(caught.exception))
+
+    def test_completion_cannot_escape_required_subcommand(self):
+        for optional in (False, True):
+            for repeat in (False, True):
+                app = appeal.Appeal(name='tool', repeat=True, default_mappings=None)
+                calls = []
+                @app.command()
+                def done():
+                    calls.append('done')
+                @app.command()
+                def db():
+                    calls.append('db')
+                group = app.command('db', repeat=repeat)
+                @group.command()
+                def read():
+                    calls.append('read')
+                @group.command()
+                def write():
+                    calls.append('write')
+                if optional:
+                    group.default()(lambda *words: None)
+                def candidates(words, prefix=''):
+                    return [name for name in app.complete(words, prefix) if name != 'help']
+                with self.subTest(optional=optional, repeat=repeat):
+                    before = ['db', 'done', 'read', 'write'] if optional else ['read', 'write']
+                    self.assertEqual(candidates(['db']), before)
+                    self.assertEqual(candidates(['db'], 'd'), ['db', 'done'] if optional else [])
+                    after = ['db', 'done', 'read', 'write'] if repeat else ['db', 'done']
+                    self.assertEqual(candidates(['db', 'read']), after)
+                    self.assertEqual(candidates(['db', 'read', 'done']), ['db', 'done'])
+                    # A newly entered occurrence owes its own required child.
+                    self.assertEqual(candidates(['db', 'read', 'db']), before)
+                    if not optional:
+                        self.assertEqual(candidates(['db', 'done']), [])
+                        with self.assertRaises(appeal.UsageError):
+                            app.process(['db', 'done'])
+                    self.assertEqual(calls, [])
+
+    def test_completion_allocates_repetition_and_trailing_parameters(self):
+        import os
+        import runpy
+        prototype = runpy.run_path(os.path.join(
+            os.path.dirname(os.path.dirname(appeal.__file__)),
+            'appeal.handler2-experiment.py'))
+        events = []
+        def value(name):
+            def convert(text):
+                events.append(text)
+                return text
+            convert.completions = lambda prefix: (name,)
+            return convert
+        source, first, second = map(value, ('source', 'first', 'second'))
+        scalar = prototype['scalar']
+        for pairs, repeated_pairs in ((False, False), (True, False),
+                                      (False, True), (True, True)):
+            def pair(a: first, b: second):
+                events.append('pair')
+                return a, b
+            def source_pair(a: source, b: source):
+                events.append('source pair')
+                return a, b
+            def handle_source_pair(e):
+                with e.build(source_pair):
+                    e.positional('a', scalar(source, 'source'))
+                    e.positional('b', scalar(source, 'source'))
+                    return e()
+            source_converter = source_pair if repeated_pairs else source
+            source_handler = handle_source_pair if repeated_pairs else scalar(source, 'source')
+            def sources(*paths: source_converter):
+                events.append('sources')
+                return paths
+            def repeated(e):
+                with e.build(sources):
+                    while e.var_positional():
+                        e.positional('*paths', source_handler, required=False)
+                    return e()
+            def handle_pair(e):
+                with e.build(pair):
+                    e.positional('a', scalar(first, 'first'))
+                    e.positional('b', scalar(second, 'second'))
+                    return e()
+            if pairs:
+                def copy(src: sources, tail: pair = None, *, tag=''):
+                    events.append('copy')
+                def handler(e):
+                    with e.build(copy):
+                        e.option('tag', ('--tag',), scalar(str, 'tag'))
+                        e.positional('src', repeated)
+                        e.positional('tail', handle_pair, required=False)
+                        return e()
+            else:
+                def copy(src: sources, destination: first, mode: second = 'normal', *, tag=''):
+                    events.append('copy')
+                def handler(e):
+                    with e.build(copy):
+                        e.option('tag', ('--tag',), scalar(str, 'tag'))
+                        e.positional('src', repeated)
+                        e.positional('destination', scalar(first, 'first'))
+                        e.positional('mode', scalar(second, 'second'), required=False)
+                        return e()
+            app = appeal.Appeal(default_mappings=None)
+            app.command('copy')(copy)
+            reference = prototype['Program'](handler)
+            for count in range(8):
+                for prefix in ('', 's', 'f'):
+                    for syntax in ('plain', 'dashdash', 'option'):
+                        words = ['A'] * count
+                        if syntax == 'dashdash':
+                            words.insert(0, '--')
+                        elif syntax == 'option':
+                            words[count // 2:count // 2] = ['--tag', 'payload']
+                        expected = sorted({name
+                            for name in reference.complete(words, prefix)['names'].values()
+                            if name.startswith(prefix)})
+                        with self.subTest(pairs=pairs, repeated_pairs=repeated_pairs,
+                                          words=words, prefix=prefix):
+                            self.assertEqual(app.complete(['copy', *words], prefix), expected)
+                            self.assertEqual(events, [])
+
+    def test_completion_tracks_each_operand_of_repeated_triples(self):
+        a = appeal.validate('alpha')
+        b = appeal.validate('bravo')
+        c = appeal.validate('charlie')
+        def trio(first: a, second: b, third: c):
+            return first, second, third
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def trios(*items: trio):
+            return items
+        words = ['alpha', 'bravo', 'charlie'] * 3
+        for count in range(9):
+            with self.subTest(count=count):
+                self.assertEqual(app.complete(['trios', *words[:count]], ''),
+                                 [words[count]])
+
+    def test_repeated_counts_match_actual_parsing(self):
+        def trio(a, b, c):
+            return a, b, c
+        def trios(*items: trio):
+            return items
+        def pair(a, b):
+            return a, b
+        def one_or_three(first, rest: pair = None):
+            return first, rest
+        def mixed(*items: one_or_three):
+            return items
+        def suffixed(items: trios, destination, mode='normal'):
+            return items, destination, mode
+        def row(name, *pairs: pair):
+            return name, pairs
+        def rows(*items: row):
+            return items
+        for function, beginning, deltas in (
+            (trios, {0}, {3}), (mixed, {0}, {1, 3}),
+            (suffixed, {1, 2}, {3}),
+            (rows, {0, 1}, {2}),
+        ):
+            app = appeal.Appeal(default_mappings=None)
+            app.command('go')(function)
+            counts = app.command('go').plan.operand_counts
+            self.assertEqual(counts.argument_counts, beginning)
+            self.assertEqual(counts.var_positional_argument_counts, deltas)
+            for n in range(25):
+                with self.subTest(function=function.__name__, count=n):
+                    if n in counts:
+                        app.process(['go'] + ['x'] * n)
+                    else:
+                        with self.assertRaises(appeal.UsageError):
+                            app.process(['go'] + ['x'] * n)
+            description = app.schema('appeal', '1.0')['commands']['go']['operand_counts']
+            self.assertEqual(description['argument_counts'], sorted(beginning))
+            self.assertEqual(description['var_positional_argument_counts'], sorted(deltas))
+            self.assertNotIn('unbounded_from', description)
+        self.assertIn(999_999_999, frontend.build_plan(trios).operand_counts)
+        self.assertNotIn(1_000_000_000, frontend.build_plan(trios).operand_counts)
+        counts = frontend.build_plan(trios).operand_counts
+        self.assertEqual(backend.count_list(counts.argument_counts,
+                         deltas=counts.var_positional_argument_counts),
+                         '0, 3, 6, 9, ... (repeating every 3)')
+
+    def test_config_collapses_option_free_wrapper_chain(self):
+        calls = []
+        def wrapped(inner: int):
+            calls.append(inner)
+            return inner + 1
+        def again(value: wrapped):
+            return value * 2
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def command(count: again):
+            return count
+        app.config = {'command': {'count': 12}}
+        self.assertEqual(app.process(['command']), 26)
+        self.assertEqual(calls, [12])
+        calls.clear()
+        app.config = {'command': {'count': 'bad'}}
+        self.assertEqual(app.process(['command', '20']), 42)
+        self.assertEqual(calls, [20])
+        for data in ({'count': {'value': {'inner': 12}}}, {'inner': 12}):
+            app.config = {'command': data}
+            with self.subTest(data=data), self.assertRaises(appeal.DataError):
+                app.process(['command'])
+
+    def test_config_keeps_sections_for_options_and_multiple_parameters(self):
+        def wrapped(inner: int, *, scale: int = 1):
+            return inner * scale
+        def point(x: int, y: int):
+            return x, y
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def command(count: wrapped, location: point):
+            return count, location
+        app.config = {'command': {'count': {'inner': 12, 'scale': 3},
+                                  'location': {'x': 1, 'y': 2}}}
+        self.assertEqual(app.process(['command']), (36, (1, 2)))
+        self.assertEqual(app.process(['command', '5', '--scale', '4']), (20, (1, 2)))
+        for key in ('count', 'location'):
+            app.config = {'command': {key: 12}}
+            with self.subTest(key=key), self.assertRaises(appeal.DataError):
+                app.process(['command'])
+
+    def test_completion_uses_repeated_option_owners_without_converting(self):
+        calls = []
+        def timeout(value):
+            calls.append(('timeout', value))
+            return int(value)
+        def connection(host, *, timeout: timeout = 0):
+            calls.append(('connection', host))
+            return host, timeout
+        def word(s, *, conn: connection = None):
+            calls.append(('word', s))
+            return s, conn
+        def words(*items: word):
+            calls.append(('words',))
+            return items
+        for named in (False, True):
+            app = appeal.Appeal(default_mappings=None)
+            (app.command() if named else app.precommand())(words)
+            start = ['words'] if named else []
+            for text, expected in (
+                ('', False),
+                ('--conn host', True),
+                ('--conn host a', True),
+                ('--conn host a b', False),
+                ('a --conn host b', True),
+                ('--conn host a --timeout 7', True),
+                ('--conn one --timeout 3 a --conn two b', True),
+                ('--conn host a --', False),
+                ('--conn host a --timeout', False),
+                ('--conn host a --timeout 7 b', False),
+            ):
+                with self.subTest(named=named, text=text):
+                    result = app.complete(start + text.split(), '--ti')
+                    self.assertEqual('--timeout' in result, expected)
+                    self.assertEqual(calls, [])
+
+    def test_repeated_option_ownership_matches_handler2(self):
+        import os
+        import runpy
+        prototype = runpy.run_path(os.path.join(
+            os.path.dirname(os.path.dirname(appeal.__file__)),
+            'appeal.handler2-experiment.py'))
+        def connection(host, *, timeout: int = 0):
+            return host, timeout
+        for pair, trailing, cases in (
+            (False, False, (
+                '--conn host --timeout 7 a b',
+                'a --conn host --timeout 7 b',
+                '--conn host a --timeout 7',
+                '--conn host a --timeout 7 b',
+                '--timeout 7 --conn host a',
+                '--conn host a b --timeout 7',
+                '--conn one a --timeout 7 --conn two b',
+                '--conn one --timeout 3 --conn two --timeout 7 a',
+                '--conn one --timeout bad --conn two a',
+            )),
+            (True, False, (
+                '--conn host a --timeout 7 b c d',
+                'a b --conn host c --timeout 7 d',
+            )),
+            (False, True, (
+                '--conn host a dest --timeout 7',
+                '--conn host a b dest --timeout 7',
+            )),
+        ):
+            if pair:
+                def word(s, t, *, conn: connection = None):
+                    return s, t, conn
+            else:
+                def word(s, *, conn: connection = None):
+                    return s, conn
+            def repeated(*items: word):
+                return items
+            def target(items: repeated, destination):
+                return items, destination
+            app = appeal.Appeal(default_mappings=None)
+            app.command('words')(target if trailing else repeated)
+            reference = prototype['RepeatedOwnershipTests'].program(
+                pair=pair, trailing=trailing)
+            if not trailing:
+                for text in ('', '--conn host', '--conn host a',
+                             '--conn host a b', '--conn host a b c d'):
+                    with self.subTest(completion=True, pair=pair, text=text):
+                        expected = '--timeout' in reference.complete(text.split())['options']
+                        actual = app.complete(['words', *text.split()], '--ti')
+                        self.assertEqual('--timeout' in actual, expected)
+            for text in cases:
+                with self.subTest(pair=pair, trailing=trailing, text=text):
+                    argv = text.split()
+                    try:
+                        expected = reference.run(argv)
+                    except prototype['InputError']:
+                        with self.assertRaises(appeal.UsageError):
+                            app.process(['words', *argv])
+                    else:
+                        self.assertEqual(app.process(['words', *argv]), expected)
+
+    def test_repeated_flags_four_positions(self):
+        def word(text, *, bold=False):
+            return text, bold
+        app = appeal.Appeal(default_mappings=None)
+        @app.command()
+        def words(*items: word):
+            return items
+        for argv, bold in (
+            ('--bold a b c', 0), ('a --bold b c', 1),
+            ('a b --bold c', 2), ('a b c --bold', 2),
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(app.process(['words', *argv.split()]),
+                                 tuple((word, i == bold) for i, word in enumerate('abc')))
+
     def test_registration_templates_bind_independent_parser_state(self):
         from collections import deque
         from unittest.mock import patch
@@ -86,9 +584,9 @@ class InvocationTests(unittest.TestCase):
             self.assertFalse(hasattr(compiled, '_fixup_children'))
             self.assertIs(compiled().invocation.plan, compiled.plan)
 
-        self.assertEqual(app.process(['draw', '1', '2', '3', '4']).result,
+        self.assertEqual(app.process(['draw', '1', '2', '3', '4']),
                          ((1, 2), (3, 4)))
-        self.assertEqual(app.process(['draw', '5', '6', '7', '8']).result,
+        self.assertEqual(app.process(['draw', '5', '6', '7', '8']),
                          ((5, 6), (7, 8)))
 
     def test_plan_construction_context_sharing_and_child_declarations(self):
@@ -144,7 +642,7 @@ class InvocationTests(unittest.TestCase):
 
         with patch.object(frontend.SignaturePlan, 'read_declarations', record):
             result = app.process(['command', '7', '8', '--style', 'blue', '--tag', '11'])
-        self.assertEqual(result.result, ((7, 8, 'blue'), False, {'tag': 11}))
+        self.assertEqual(result, ((7, 8, 'blue'), False, {'tag': 11}))
         for callable in (command, pair):
             context = contexts[callable]
             self.assertIsInstance(context.construction, frontend.PlanConstructionContext)
@@ -179,7 +677,7 @@ class InvocationTests(unittest.TestCase):
             for unused in range(2):
                 app = appeal.Appeal(default_mappings=None)
                 app.command()(line)
-                self.assertEqual(app.process(['line', '1', '2', '3', '4']).result,
+                self.assertEqual(app.process(['line', '1', '2', '3', '4']),
                                  ((1, 2), (3, 4)))
             self.assertEqual(sum(call[0][0] is point for call in read.call_args_list), 1)
             self.assertEqual(sum(call[0][0] is line for call in read.call_args_list), 1)
@@ -280,12 +778,13 @@ class InvocationTests(unittest.TestCase):
             app = appeal.Appeal(default_mappings=None)
             app.option('value', spelling, annotation=str)(command)
             app.command()(command)
-            self.assertEqual(app.process(['command', spelling, 'text']).result, 'text')
+            self.assertEqual(app.process(['command', spelling, 'text']), 'text')
         sig = frontend.signature(command)
         self.assertIs(sig.parameters['value'].annotation, int)
         self.assertEqual(sig.parameters['value'].default, 3)
 
     def test_core_modules_are_eager_and_implementation_names_stay_on_them(self):
+        import os
         import subprocess
         # A fresh interpreter distinguishes eager imports from modules loaded
         # by earlier tests, including readers and help rendering.
@@ -316,7 +815,8 @@ if sys.version_info >= (3, 7):
                  'appeal.schema', 'appeal.mcp', 'inspect', 'big.markdown'):
         assert name not in sys.modules, name
 '''
-        subprocess.run([sys.executable, '-c', source], check=True)
+        subprocess.run([sys.executable, '-c', source], check=True,
+                       cwd=os.path.dirname(os.path.dirname(appeal.__file__)))
 
     def test_short_option_equals_is_literal_input(self):
         app = appeal.Appeal(default_mappings=None)
@@ -330,11 +830,11 @@ if sys.version_info >= (3, 7):
             return value
 
         for words in (['-v=3'], ['-v', '=3']):
-            self.assertEqual(app.process(['text'] + words).result, '=3')
+            self.assertEqual(app.process(['text'] + words), '=3')
             with self.assertRaises(appeal.UsageError):
                 app.process(['number'] + words)
         for words in (['-v3'], ['-v', '3'], ['--value=3']):
-            self.assertEqual(app.process(['number'] + words).result, 3)
+            self.assertEqual(app.process(['number'] + words), 3)
 
     def test_sequence_layout_is_lazy_and_reused_across_rows(self):
         from appeal.load import read_iterable
@@ -394,7 +894,7 @@ if sys.version_info >= (3, 7):
         def command():
             pass
         plan = frontend.build_plan(command)
-        node = SimpleNamespace(plan=plan, _children={
+        node = SimpleNamespace(root=SimpleNamespace(wrapper=appeal.default_wrapper), plan=plan, _children={
             'command': SimpleNamespace(_node_restriction=None)})
         for kind, entries in (('era', [(None, None)]), ('default', [(None, None)]),
                               ('help', []), ('command', [(command, None)])):
@@ -460,7 +960,7 @@ if sys.version_info >= (3, 7):
             return count
         resolve = backend.ConfigSection.from_mapping
         with patch.object(backend.ConfigSection, 'from_mapping', wraps=resolve) as spy:
-            self.assertEqual(app.process([]).result, 3)
+            self.assertEqual(app.process([]), 3)
         self.assertEqual(spy.call_count, 1)
 
     def test_e07_nested_resolution_is_retained_and_overrides_stay_lazy(self):
@@ -493,7 +993,7 @@ if sys.version_info >= (3, 7):
                 resolve = backend.ConfigSection.from_mapping
                 with patch.object(backend.ConfigSection, 'from_mapping',
                                   wraps=resolve) as spy:
-                    self.assertEqual(app.process(argv).result, expected)
+                    self.assertEqual(app.process(argv), expected)
                 self.assertEqual(spy.call_count, 1)
                 self.assertEqual(section.reads, 1)
                 self.assertEqual(converted, ['7000'] if argv else [5432])
@@ -515,13 +1015,13 @@ if sys.version_info >= (3, 7):
         argv = ['--spot', '1', '2', 'name']
         app._scan_node(backend.ParseState(argv), top=True)
         self.assertEqual(seen, [])
-        self.assertEqual(app.process(argv).result, (1, 2))
+        self.assertEqual(app.process(argv), (1, 2))
         self.assertCountEqual(seen, [('first', 'name'), ('point', 1, 2),
                                      ('second', (1, 2))])
         self.assertLess(seen.index(('first', 'name')),
                         seen.index(('second', (1, 2))))
         seen.clear()
-        self.assertIsNone(app.process(['another']).result)
+        self.assertIsNone(app.process(['another']))
         self.assertEqual(seen, [('first', 'another'), ('second', None)])
 
     def test_deferred_steps_preserve_order_and_error_barrier(self):
@@ -532,11 +1032,13 @@ if sys.version_info >= (3, 7):
         @app.precommand()
         def first():
             seen.append('first')
-            return 8 if halt_deferred else None
+            if halt_deferred:
+                raise SystemExit(8)
         @app.precommand(immediate=True)
         def early():
             seen.append('early')
-            return 7 if halt_early else None
+            if halt_early:
+                raise SystemExit(7)
         @app.precommand()
         def second():
             seen.append('second')
@@ -555,12 +1057,16 @@ if sys.version_info >= (3, 7):
         self.assertEqual(seen, ['early', 'later'])
         seen.clear()
         halt_early = True
-        self.assertEqual(app.process(['unknown-command']).result, 7)
+        with self.assertRaises(SystemExit) as caught:
+            app.process(['unknown-command'])
+        self.assertEqual(caught.exception.code, 7)
         self.assertEqual(seen, ['early'])
         seen.clear()
         halt_early = False
         halt_deferred = True
-        self.assertEqual(app.process(['work']).result, 8)
+        with self.assertRaises(SystemExit) as caught:
+            app.process(['work'])
+        self.assertEqual(caught.exception.code, 8)
         self.assertEqual(seen, ['early', 'later', 'first'])
 
     def test_option_classifiers_are_requested_only_for_ambiguous_tokens(self):
@@ -603,7 +1109,7 @@ if sys.version_info >= (3, 7):
                             expected.append('init')
                         expected.append(('option', value))
                     expected.append('call')
-                    self.assertEqual(app.process(argv).result, count - 1)
+                    self.assertEqual(app.process(argv), count - 1)
                     self.assertEqual(events, expected)
 
     def test_later_nested_option_does_not_hide_an_unrelated_error(self):
@@ -648,7 +1154,7 @@ if sys.version_info >= (3, 7):
                 @app.precommand()
                 def command(*, record: Record = 'omitted'):
                     return record
-                self.assertEqual(app.process([]).result, 'omitted')
+                self.assertEqual(app.process([]), 'omitted')
                 self.assertEqual(instances, [])
                 self.assertTrue(converters.is_option(Record))
                 self.assertEqual(converters.is_multioption(Record),
@@ -665,12 +1171,12 @@ if sys.version_info >= (3, 7):
                         if source == 'argv':
                             result = app.process([
                                 '--record', '1', '2', '--label', 'first',
-                                '--record', '3', '4']).result
+                                '--record', '3', '4'])
                         elif source == 'mapping':
                             result = app.read_mapping(command, data)
                         else:
                             app.config = data
-                            result = app.process([]).result
+                            result = app.process([])
                         self.assertEqual(result, expected)
                         self.assertEqual(len(instances),
                                          1 if base is appeal.MultiOption else 2)
@@ -702,7 +1208,7 @@ if sys.version_info >= (3, 7):
             app.process(['--record', '-1', '--record', '2'])
         self.assertEqual(accepted, [])
         self.assertEqual(rendered, [])
-        self.assertEqual(app.process(['--record', '1', '--record', '2']).result, 2)
+        self.assertEqual(app.process(['--record', '1', '--record', '2']), 2)
         self.assertEqual(accepted, [1, 2])
         self.assertEqual(rendered, [2])
 
@@ -718,10 +1224,10 @@ if sys.version_info >= (3, 7):
         @app.precommand()
         def command(*, words: Words = None):
             return words
-        self.assertEqual(app.process(['--words']).result, [('default', ())])
-        self.assertEqual(app.process(['--words', 'a', 'b', 'c']).result,
+        self.assertEqual(app.process(['--words']), [('default', ())])
+        self.assertEqual(app.process(['--words', 'a', 'b', 'c']),
                          [('a', ('b', 'c'))])
-        self.assertEqual(app.process(['--words', '--']).result, [('default', ())])
+        self.assertEqual(app.process(['--words', '--']), [('default', ())])
 
         def details(level: int, *, tagged=False):
             return level, tagged
@@ -738,7 +1244,7 @@ if sys.version_info >= (3, 7):
             return record
         expected = [('a', (3, True)), ('b', None)]
         self.assertEqual(app.process(['--record', 'a', '--details', '3', '--tagged',
-                                     '--record', 'b']).result, expected)
+                                     '--record', 'b']), expected)
         self.assertEqual(app.read_mapping(command, {'record': [
             {'name': 'a', 'details': {'level': 3, 'tagged': True}},
             {'name': 'b'}]}), expected)
@@ -760,7 +1266,7 @@ if sys.version_info >= (3, 7):
         with self.assertRaises(appeal.UsageError):
             app.process(['--number', 'bad', '--number', '2'])
         self.assertEqual(seen, [])
-        self.assertEqual(app.process(['--number', '1', '--number', '2']).result, 2)
+        self.assertEqual(app.process(['--number', '1', '--number', '2']), 2)
         self.assertEqual(seen, [1, 2])
 
     def test_option_method_uses_recursive_plan_and_fresh_occurrences(self):
@@ -788,12 +1294,12 @@ if sys.version_info >= (3, 7):
         self.assertIs(rule.child.slots[0].child.callable, point)
         self.assertEqual(rule.child.maximum, 2)
         self.assertEqual(app.process([
-            '--point', '10', '20', '--relative', '--point', '30', '40']).result,
+            '--point', '10', '20', '--relative', '--point', '30', '40']),
             [((10, 20), True), ((30, 40), False)])
         self.assertEqual([e[0] for e in events],
                          ['init', 'point', 'option', 'point', 'option', 'render'])
         events.clear()
-        self.assertIsNone(app.process([]).result)
+        self.assertIsNone(app.process([]))
         self.assertEqual(events, [])
         data = {'point': [{'location': {'x': 10, 'y': 20}, 'relative': True},
                           {'location': {'x': 30, 'y': 40}}]}
@@ -827,7 +1333,7 @@ if sys.version_info >= (3, 7):
             app.process(['--record', '1', '--record', '2', '--label', 'second'])
         self.assertEqual(seen, [])
         self.assertEqual(app.process(['--record', '1', '--label', 'first',
-                                     '--record', '2', '--label', 'second']).result,
+                                     '--record', '2', '--label', 'second']),
                          [(1, 'first'), (2, 'second')])
 
     def test_head_counts_match_greedy_parsing(self):
@@ -864,7 +1370,7 @@ if sys.version_info >= (3, 7):
                         @app.command()
                         def go():
                             pass
-                        @app.default(valid=True)
+                        @app.default()
                         def default():
                             pass
                     schema = app.schema('appeal', '1.0')
@@ -899,7 +1405,8 @@ if sys.version_info >= (3, 7):
                 engines.append(engine)
             argv = ['go'] * 400
             with patch.object(backend.Engine, '__init__', record):
-                proc = app.process(argv)
+                proc = appeal.Processor(app)
+                proc(argv)
             self.assertEqual(sum(fn is go for fn, instance in proc.instances), 400)
             self.assertEqual(argv, ['go'] * 400)  # caller's input is untouched
             self.assertTrue(engines)
@@ -938,6 +1445,104 @@ if sys.version_info >= (3, 7):
         engine.enter(converter)
         self.assertEqual(converter.reserve, ['dest', 'log'])
         self.assertEqual(list(words), ['a', '--verbose', '--unknown', 'later'])
+
+    def test_named_operands_fill_before_repetition(self):
+        def sources(*paths):
+            return paths
+        def copy(presource, src: sources, destination, mode='normal'):
+            return presource, src, destination, mode
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(copy)
+        for words, expected in (
+            ('A B', ('A', (), 'B', 'normal')),
+            ('A B C', ('A', (), 'B', 'C')),
+            ('A B C D', ('A', ('B',), 'C', 'D')),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(app.process(['copy', *words.split()]), expected)
+        for words in ([], ['A']):
+            with self.assertRaises(appeal.UsageError):
+                app.process(['copy', *words])
+        plan = frontend.build_plan(copy)
+        self.assertEqual(plan.minimum, 2)
+        from appeal.presentation import resolve_stylesheet
+        self.assertIn('[<MODE>]', resolve_stylesheet(False).render(plan.usage()))
+
+    def test_optional_multiword_suffix_does_not_backtrack(self):
+        def sources(*paths):
+            return paths
+        def pair(left, right):
+            return left, right
+        def copy(src: sources, destination: pair = None):
+            return src, destination
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(copy)
+        for words, expected in (
+            ([], ((), None)),
+            (['A', 'B'], ((), ('A', 'B'))),
+            (['A', 'B', 'C'], (('A',), ('B', 'C'))),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(app.process(['copy', *words]), expected)
+        with self.assertRaises(appeal.UsageError):
+            app.process(['copy', 'A'])
+        plan = frontend.build_plan(copy)
+        self.assertEqual(plan.valid_counts, {0})
+        self.assertEqual(plan.unbounded_from, 2)
+
+    def test_multiword_suffix_uses_normal_nested_conversion(self):
+        def sources(*paths):
+            return paths
+        def pair(left: int, right: int):
+            return left, right
+        def destination(coords: pair, label='default'):
+            return coords, label
+        def copy(first, src: sources, target: destination = None, *, verbose=False):
+            return first, src, target, verbose
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(copy)
+        for words, expected in (
+            (['A'], ('A', (), None, False)),
+            (['A', '1', '2'], ('A', (), ((1, 2), 'default'), False)),
+            (['A', '1', '--verbose', '2', 'label'],
+             ('A', (), ((1, 2), 'label'), True)),
+            (['A', 'B', '1', '2', 'label'],
+             ('A', ('B',), ((1, 2), 'label'), False)),
+            (['A', '--', '-1', '-2', '-label'],
+             ('A', (), ((-1, -2), '-label'), False)),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(app.process(['copy', *words]), expected)
+        for words in (['A', '1'], ['A', 'bad', '2']):
+            with self.assertRaises(appeal.UsageError):
+                app.process(['copy', *words])
+
+    def test_optional_suffix_with_options_and_config_fallbacks(self):
+        def sources(*paths):
+            return paths
+        def copy(src: sources, destination, mode='normal', *, verbose=False):
+            return src, destination, mode, verbose
+        app = appeal.Appeal(default_mappings=None)
+        app.command()(copy)
+        for words, expected in (
+            (['A'], ((), 'A', 'normal', False)),
+            (['A', 'B'], ((), 'A', 'B', False)),
+            (['A', 'B', 'C'], (('A',), 'B', 'C', False)),
+            (['A', '--verbose', 'B'], ((), 'A', 'B', True)),
+            (['A', 'B', '--verbose', 'C'], (('A',), 'B', 'C', True)),
+            (['--', '-A', '-B'], ((), '-A', '-B', False)),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(app.process(['copy', *words]), expected)
+        app.config = {'copy': {'destination': 'backup', 'mode': 'slow'}}
+        for words, expected in (
+            ([], ((), 'backup', 'slow', False)),
+            (['A'], ((), 'A', 'slow', False)),
+            (['A', 'B'], ((), 'A', 'B', False)),
+        ):
+            with self.subTest(config=True, words=words):
+                self.assertEqual(app.process(['copy', *words]), expected)
+
 
     def test_completion_and_schema_include_all_precommands(self):
         color = appeal.validate('red', 'green')
@@ -1001,10 +1606,12 @@ if sys.version_info >= (3, 7):
         @app.command('branch').command('status')
         def nested_status():
             return 'nested'
-        proc = app.process(['branch', 'status'])
+        proc = appeal.Processor(app)
+        proc(['branch', 'status'])
         self.assertEqual(proc.result, 'nested')
         self.assertEqual(proc.instances, [(branch, None), (nested_status, None)])
-        proc = app.process(['status'])
+        proc = appeal.Processor(app)
+        proc(['status'])
         self.assertEqual(proc.result, 'root')
         self.assertEqual(proc.instances, [(status, None)])
 
@@ -1028,11 +1635,11 @@ if sys.version_info >= (3, 7):
         self.assertIs(plan, leaf_node.plan)
         app._compile_all()
         with patch.object(leaf_node, '_build', side_effect=AssertionError('rebuilt')):
-            self.assertEqual(app.process(['branch', 'leaf', '--value', '4']).result, 4)
+            self.assertEqual(app.process(['branch', 'leaf', '--value', '4']), 4)
         app.option('value', '--new')(leaf)
         self.assertIsNot(plan, leaf_node.plan)
         self.assertIs(leaf_node.plan, leaf_node.global_plan)
-        self.assertEqual(app.process(['branch', 'leaf', '--new', '5']).result, 5)
+        self.assertEqual(app.process(['branch', 'leaf', '--new', '5']), 5)
 
     def test_same_command_word_in_different_branches_has_its_own_plan(self):
         app = appeal.Appeal(name='tool', default_mappings=None)
@@ -1066,7 +1673,7 @@ if sys.version_info >= (3, 7):
         app.option('value', '--new')(settings)
         for node, previous in zip(nodes, old):
             self.assertIsNot(node.plan, previous)
-            self.assertEqual(app.process([node.name, '--new', '8']).result, 8)
+            self.assertEqual(app.process([node.name, '--new', '8']), 8)
 
     def test_global_view_reuses_precommand_plan(self):
         app = appeal.Appeal(name='tool')
@@ -1090,7 +1697,7 @@ if sys.version_info >= (3, 7):
         @app.command()
         def okay():
             return 1
-        self.assertEqual(app.process(['okay']).result, 1)
+        self.assertEqual(app.process(['okay']), 1)
         @app.command('missing').command()
         def leaf():
             pass
@@ -1101,7 +1708,7 @@ if sys.version_info >= (3, 7):
         @app.command('missing')
         def missing():
             pass
-        self.assertEqual(app.process(['okay']).result, 1)
+        self.assertEqual(app.process(['okay']), 1)
         self.assertEqual(calls, [app])
 
     def test_config_section_retains_strictness_for_deferred_child_values(self):
@@ -1492,13 +2099,13 @@ if sys.version_info >= (3, 7):
 class OverlayTests(unittest.TestCase):
     def test_explicit_empty_config_opens_nested_call(self):
         @observe
-        def connection(host='localhost'):
+        def connection(host='localhost', *, retries=3):
             return host
         @observe
         def command(client: connection = None):
             return client
         app = self.app(command, {'command': {'client': {}}})
-        self.assertEqual(app.process(['command']).result, 'localhost')
+        self.assertEqual(app.process(['command']), 'localhost')
         self.assertEqual(connection.calls, [((), {})])
         self.assertEqual(command.calls, [(('localhost',), {})])
 
@@ -1513,7 +2120,7 @@ class OverlayTests(unittest.TestCase):
         def command(client: connection = None):
             return client
         app = self.app(command, {'command': {'client': {'retries': 5}}})
-        self.assertEqual(app.process(['command']).result, ('guest', 5))
+        self.assertEqual(app.process(['command']), ('guest', 5))
         self.assertEqual(credentials.calls, [((), {})])
         self.assertEqual(connection.calls, [(('guest',), {'retries': 5})])
         self.assertEqual(appeal.read_mapping(command, {'client': {'retries': 5}}),
@@ -1530,7 +2137,7 @@ class OverlayTests(unittest.TestCase):
         def command(value='fallback', *, verbose=False):
             return value, verbose
 
-        self.assertEqual(self.app(command).process(['command']).result,
+        self.assertEqual(self.app(command).process(['command']),
                          ('fallback', False))
         self.assertEqual(command.calls, [((), {})])
 
@@ -1540,12 +2147,12 @@ class OverlayTests(unittest.TestCase):
             return a, b, c, d, e
 
         app = self.app(bruiser, {'bruiser': {'c': 50}})
-        self.assertEqual(app.process(['bruiser', '10', '30']).result,
+        self.assertEqual(app.process(['bruiser', '10', '30']),
                          (10, 30, 50, 0, 0))
         for config in ({'c': 50}, {'b': 50}, {'b': 'invalid', 'c': 'invalid'}):
             with self.subTest(config=config):
                 app.config = {'bruiser': config}
-                self.assertEqual(app.process(['bruiser', '10', '30', '70']).result,
+                self.assertEqual(app.process(['bruiser', '10', '30', '70']),
                                  (10, 30, 70, 0, 0))
         self.assertEqual(bruiser.calls,
                          [((10, 30, 50), {})] + [((10, 30, 70), {})] * 3)
@@ -1570,12 +2177,12 @@ class OverlayTests(unittest.TestCase):
             return client
 
         app = self.app(command)
-        self.assertIsNone(app.process(['command']).result)
+        self.assertIsNone(app.process(['command']))
         self.assertEqual(command.calls, [((), {})])
         self.assertEqual(connection.calls, [])
         app.config = {'command': {'client': {'retries': 5}}}
-        self.assertEqual(app.process(['command']).result, ('localhost', 5))
-        self.assertEqual(app.process(['command', 'remote']).result, ('remote', 5))
+        self.assertEqual(app.process(['command']), ('localhost', 5))
+        self.assertEqual(app.process(['command', 'remote']), ('remote', 5))
         self.assertEqual(connection.calls,
                          [((), {'retries': 5}), (('remote',), {'retries': 5})])
         self.assertEqual(command.calls,
@@ -1592,7 +2199,7 @@ class OverlayTests(unittest.TestCase):
             return location
 
         app = self.app(command, {'command': {'location': {'y': 20}}})
-        self.assertEqual(app.process(['command', '10']).result, (10, 20))
+        self.assertEqual(app.process(['command', '10']), (10, 20))
         self.assertEqual(point.calls, [((10, 20), {})])
         with self.assertRaises(appeal.AppealDataError):
             app.process(['command'])
@@ -1621,7 +2228,7 @@ class OverlayTests(unittest.TestCase):
              '    return a, b, c\n', namespace)
         command = observe(namespace['command'])
         app = self.app(command, {'command': {'c': 50}})
-        self.assertEqual(app.process(['command', '10', '30']).result, (10, 30, 50))
+        self.assertEqual(app.process(['command', '10', '30']), (10, 30, 50))
         self.assertEqual(command.calls, [((10, 30, 50), {})])
 
     @unittest.skipIf(sys.version_info < (3, 8), 'positional-only syntax')
@@ -1631,7 +2238,7 @@ class OverlayTests(unittest.TestCase):
              '    return first, second\n', namespace)
         command = observe(namespace['command'])
         app = self.app(command, {'command': {'second': 50}})
-        self.assertEqual(app.process(['command', '30']).result, (30, 50))
+        self.assertEqual(app.process(['command', '30']), (30, 50))
         self.assertEqual(command.calls, [((30, 50), {})])
         with self.assertRaisesRegex(appeal.AppealDataError, 'positional gap'):
             app.process(['command'])
@@ -1647,9 +2254,11 @@ class OverlayTests(unittest.TestCase):
         app = self.app(command, {'command': {'value': 'not an integer'}})
         @app.precommand(immediate=True)
         def stop():
-            return 7
+            raise SystemExit(7)
 
-        self.assertEqual(app.process(['command']).result, 7)
+        with self.assertRaises(SystemExit) as caught:
+            app.process(['command'])
+        self.assertEqual(caught.exception.code, 7)
         self.assertEqual(command.calls, [])
 
     def test_argv_replaces_repeatable_option_config_whole(self):
@@ -1658,8 +2267,8 @@ class OverlayTests(unittest.TestCase):
             return item
 
         app = self.app(command, {'command': {'item': [10, 20]}})
-        self.assertEqual(app.process(['command']).result, [10, 20])
-        self.assertEqual(app.process(['command', '--item', '30']).result, [30])
+        self.assertEqual(app.process(['command']), [10, 20])
+        self.assertEqual(app.process(['command', '--item', '30']), [30])
 
     def test_every_argv_value_is_validated_but_only_last_is_delivered(self):
         validated = []
@@ -1673,7 +2282,7 @@ class OverlayTests(unittest.TestCase):
 
         app = self.app(command, {'command': {'count': 'losing config'}})
         self.assertEqual(app.process(['command', '--count', '10',
-                                      '--count', '20']).result, 20)
+                                      '--count', '20']), 20)
         self.assertEqual(validated, ['10', '20'])
         self.assertEqual(command.calls, [((), {'count': 20})])
         validated.clear()
@@ -1819,7 +2428,7 @@ class InvocationInterfaceTests(unittest.TestCase):
             return first, last
         app = appeal.Appeal(default_mappings=None)
         app.command()(command)
-        self.assertEqual(app.process(['command', '--last', 'K', 'P']).result,
+        self.assertEqual(app.process(['command', '--last', 'K', 'P']),
                          ('P', 'K'))
         self.assertEqual(events, ['P', 'K'])
         events.clear()

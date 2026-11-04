@@ -25,14 +25,40 @@ import math
 from . import converters, ConfigurationError, escaped, _r
 
 
-def analyze_operand_counts(fill, ceiling, unbounded=False):
-    "Exact counts accepted by a greedy fill, up to its saturation point."
-    unbounded_from = ceiling if unbounded and fill(ceiling) == ceiling else None
-    stop = ceiling if unbounded_from is not None else ceiling + 1
-    counts = {n for n in range(stop) if fill(n) == n}
-    minimum = min(counts) if counts else unbounded_from
-    maximum = None if unbounded_from is not None else max(counts, default=None)
-    return minimum, maximum, counts, unbounded_from
+class ArgumentCounts:
+    "An accepted finite beginning, followed by successive-maximum deltas."
+    def __init__(self, fill, boundary, period=0):
+        accepted = {n for n in range(boundary + 2 * period + 1) if fill(n) == n}
+        if period:
+            anchor = next((n for n in range(boundary, boundary + period + 1)
+                           if n in accepted), None)
+            if anchor is None:
+                period = 0
+            else:
+                boundary = anchor
+        self.argument_counts = frozenset(n for n in accepted if n <= boundary)
+        self.var_positional_argument_counts = frozenset(
+            n for n in range(1, period + 1) if boundary + n in accepted)
+
+    def __contains__(self, count):
+        if count in self.argument_counts:
+            return True
+        deltas = self.var_positional_argument_counts
+        if not deltas or not self.argument_counts:
+            return False
+        offset = count - max(self.argument_counts)
+        return offset > 0 and (offset - 1) % max(deltas) + 1 in deltas
+
+    def summary(self):
+        "Bounds and a contiguous-tail summary, where that summary is exact."
+        counts, deltas = self.argument_counts, self.var_positional_argument_counts
+        minimum = min(counts, default=None)
+        maximum = None if deltas else max(counts, default=None)
+        unbounded_from = None
+        if deltas and len(deltas) == max(deltas):
+            unbounded_from = max(counts)
+            counts = counts - {unbounded_from}
+        return minimum, maximum, counts, unbounded_from
 
 
 def analyze_head_counts(plans):
@@ -40,28 +66,23 @@ def analyze_head_counts(plans):
     def fill(remaining):
         used = 0
         for plan in plans:
-            trailing = plan.tree_trailing
-            if remaining < trailing:
-                return None
-            took = plan.greedy_body(remaining - trailing)
+            took = plan.greedy_fill(remaining)
             if took is None:
                 return None
-            took += trailing
             used += took
             remaining -= took
         return used
 
-    ceiling = 0
-    unbounded = False
+    ceiling = period = 0
     for plan in plans:
         if plan.absorbs:
             # This era takes everything left. Later eras must accept zero;
             # fill checks that rather than pretending they can take a share.
-            ceiling += plan.saturation + plan.tree_trailing
-            unbounded = True
+            boundary, period = plan.count_pattern()
+            ceiling += boundary
             break
         ceiling += plan.maximum
-    return analyze_operand_counts(fill, ceiling, unbounded)
+    return ArgumentCounts(fill, ceiling, period)
 
 
 class Empty:
@@ -364,6 +385,7 @@ class Terminal:
     or any one-string-in callable).
     """
     __slots__ = ('converter',)
+    minimum = maximum = 1
 
     def __init__(self, converter):
         self.converter = converter
@@ -385,10 +407,10 @@ class Slot:
                   still be promoted to required by grouping)
     default       the default value, or NO_DEFAULT
     repeat        True for *args
-    trailing      True for a required leaf operand reserved from the
+    trailing      True for a bounded named operand group reserved from the
                   END--one that follows an absorbing (*args) converter,
-                  so the absorber leaves room for it (filled last, by
-                  keyword)
+                  so repetition leaves room for it; optional slots still
+                  use their default if not enough input remains
 
     """
 
@@ -802,6 +824,7 @@ class GroupOption(OptionRule):
     "The option's converter has a grammar of its own: `child` is its Plan."
     __slots__ = ('child',)
     kind = 'group'
+    conjure = {}
 
     def __init__(self, strings, name, value_converters, default, child):
         super().__init__(strings, name, value_converters, default)
@@ -842,7 +865,7 @@ def nest_units(items):
     so it follows the run outside every bracket.  Returns the units.
     """
     main = [item for item in items if not item[2]]
-    trailing = [unit for item in items if item[2] for unit in item[0]]
+    trailing = [item for item in items if item[2]]
     def run(seq):
         if not seq:
             return []
@@ -857,7 +880,7 @@ def nest_units(items):
         if required:
             return units + rest
         return ['[' + ' '.join(units + rest) + ']']
-    return run(main) + trailing
+    return run(main) + run(trailing)
 
 
 class Plan:
@@ -888,19 +911,21 @@ class Plan:
     valid_counts  the EXACT set of operand counts the fill rule
                   accepts (simulated, so it can't disagree with the
                   engine).  Unbounded plans (a *args somewhere) list
-                  the valid counts BELOW unbounded_from; from there
-                  up, every count is valid.
+                  the valid counts BELOW unbounded_from when the tail has no
+                  gaps. For periodic gaps, use operand_counts membership.
     unbounded_from
-                  that threshold, or None for a bounded plan
+                  that threshold, or None for a finite or gapped set
+    operand_counts
+                  ArgumentCounts: the finite beginning and repeating deltas
     """
     __slots__ = ('callable', 'name', 'slots', 'options', 'flattened',
                  '_mapping_fields', '_options_by_config_key', '_sequence_layout',
                  'signature', 'named_parameters', 'slots_by_name',
                  'positional_parameters', 'positional_minimum',
                  'positional_maximum', 'required_keyword_only',
-                 'minimum', 'maximum', 'valid_counts', 'unbounded_from',
+                 'minimum', 'maximum', 'valid_counts', 'unbounded_from', 'operand_counts',
                  'gated', 'certain', 'var_keyword',
-                 'tree_trailing', 'scoped_keys', 'auto_help',
+                 'tree_trailing', 'required_trailing', 'scoped_keys', 'auto_help',
                  'sibling_parents', 'sibling_keys', 'pre_plan', 'node',
                  'decoration', 'doc_overrides', 'doc_overlaid', 'compiled',
                  'share', 'immediate')
@@ -933,6 +958,7 @@ class Plan:
         # from the END of the command's argument stream, wherever
         # they sit in the tree (the uniform end-reservation rule)
         self.tree_trailing = 0
+        self.required_trailing = 0
         # option strings declared by more than one window (a
         # converter reused across sibling slots, or two converters
         # agreeing on the grammar): occurrences record positionally
@@ -1260,6 +1286,21 @@ class Plan:
                     found = inner
         return found
 
+    def config_value_path(self):
+        "Slots through a one-value, option-free wrapper chain, or None."
+        path = []
+        plan = self
+        while True:
+            if plan.options or len(plan.slots) != 1 or plan.flattened:
+                return None
+            slot = plan.slots[0]
+            if slot.repeat:
+                return None
+            path.append(slot)
+            if isinstance(slot.child, Terminal):
+                return tuple(path)
+            plan = slot.child
+
     def count_terminals(self):
         n = 0
         for s in self.slots:
@@ -1284,6 +1325,49 @@ class Plan:
         return tuple(value_converters)
 
 
+    def reserve_count(self, remaining, *, local=False):
+        "Reserve named suffix operands without stealing the prefix's inputs."
+        if local:
+            trailing = [slot for slot in self.slots if slot.trailing]
+            width = sum(slot.child.maximum for slot in trailing)
+            required = sum(slot.child.minimum for slot in trailing if slot.required)
+        else:
+            width, required = self.tree_trailing, self.required_trailing
+        prefix = self.saturation if self.absorbs else 0
+        return min(remaining, width, max(required, remaining - prefix))
+
+    def greedy_fill(self, remaining):
+        "Fill the prefix, then the named suffix, then repetition."
+        trailing = self.reserve_count(remaining)
+        if trailing < self.required_trailing:
+            return None
+        if self.greedy_trailing(trailing) != trailing:
+            return None
+        took = self.greedy_body(remaining - trailing)
+        return None if took is None else took + trailing
+
+    def greedy_trailing(self, remaining):
+        "Validate reserved operands using the suffix converters' normal fill."
+        used = 0
+        for slot in self.slots:
+            child = slot.child
+            if slot.trailing:
+                if not remaining and not slot.required:
+                    continue
+                if isinstance(child, Terminal):
+                    took = 1 if remaining else None
+                else:
+                    took = child.greedy_fill(remaining)
+            elif not isinstance(child, Terminal):
+                took = child.greedy_trailing(remaining)
+            else:
+                continue
+            if took is None:
+                return None
+            used += took
+            remaining -= took
+        return used
+
     def greedy_body(self, remaining):
         """
         The engine's fill rule, on counts: how many of `remaining`
@@ -1299,8 +1383,23 @@ class Plan:
             if slot.trailing:
                 continue
             if slot.repeat:
-                used += remaining
-                remaining = 0
+                child = slot.child
+                if isinstance(child, Terminal):
+                    took = remaining
+                elif child.maximum is not None:
+                    if not child.maximum:
+                        return None if remaining else used
+                    full, rest = divmod(remaining, child.maximum)
+                    tail = child.greedy_fill(rest) if rest else 0
+                    if tail is None or tail != rest:
+                        return None
+                    took = full * child.maximum + tail
+                else:
+                    took = child.greedy_fill(remaining) if remaining else 0
+                    if took is None:
+                        return None
+                used += took
+                remaining -= took
             elif isinstance(slot.child, Terminal):
                 if remaining:
                     used += 1
@@ -1327,8 +1426,8 @@ class Plan:
     def saturation(self):
         """
         For an absorbing self: the body count at which every slot
-        before the absorber has taken its maximum, so everything from
-        there up is valid (the absorber takes the rest).
+        before the absorber has taken its maximum. Repeated converters may
+        still impose gaps beyond this point; operand_counts describes those.
         """
         # (no trailing check: a trailing slot always FOLLOWS the absorber,
         # and the walk returns there)
@@ -1344,6 +1443,24 @@ class Plan:
                 total += slot.child.maximum
         assert False, 'an absorbing self has an absorber'    # pragma: no cover
 
+    def count_pattern(self):
+        "A structural bound and period; acceptance still comes from greedy_fill."
+        prefix = 0
+        for slot in self.slots:
+            if slot.trailing:
+                continue
+            child = slot.child
+            if slot.repeat:
+                if child.maximum is not None:
+                    return prefix + self.tree_trailing, child.maximum
+                boundary, period = child.count_pattern()
+                return prefix + boundary + self.tree_trailing, period
+            if not isinstance(child, Terminal) and child.absorbs:
+                boundary, period = child.count_pattern()
+                return prefix + boundary + self.tree_trailing - child.tree_trailing, period
+            prefix += child.maximum
+        return prefix + self.tree_trailing, 0
+
     def analyze(self):
         """
         The self's operand-count footprint--minimum, maximum,
@@ -1355,28 +1472,22 @@ class Plan:
         ruling, 2026-09-07, over my objection: always strictly left to
         right, so two starves pair; exact counts followed.  Confirmed
         again 2026-09-18 and 2026-09-24.)
-        Trailing operands are
-        pocketed from the end of the stream first, shifting everything
-        by the tree's trailing count.
+        Named trailing operands reserve available input before repetition.
+        Required suffix slots must fill; optional suffix slots take the
+        surplus after the prefix, in declaration order.
         """
         self.tree_trailing = sum(
-            1 if s.trailing else
+            s.child.maximum if s.trailing else
             (s.child.tree_trailing if not isinstance(s.child, Terminal) else 0)
             for s in self.slots)
-        trailing = self.tree_trailing
-
-        def fill(n):
-            if n < trailing:
-                return None
-            took = self.greedy_body(n - trailing)
-            return None if took is None else took + trailing
-
-        if self.absorbs:
-            ceiling = self.saturation + trailing
-        else:
-            ceiling = self.greedy_body(10 ** 9) + trailing
+        self.required_trailing = sum(
+            (s.child.minimum if s.required else 0) if s.trailing else
+            (s.child.required_trailing if not isinstance(s.child, Terminal) else 0)
+            for s in self.slots)
+        ceiling, period = self.count_pattern()
+        self.operand_counts = ArgumentCounts(self.greedy_fill, ceiling, period)
         (self.minimum, self.maximum, self.valid_counts,
-         self.unbounded_from) = analyze_operand_counts(fill, ceiling, self.absorbs)
+         self.unbounded_from) = self.operand_counts.summary()
         self.check_option_reachability()
 
     def check_option_reachability(self):
@@ -1738,6 +1849,10 @@ class Plan:
         for i in range(len(self.slots) - 1, -1, -1):
             slot = self.slots[i]
             if slot.trailing:
+                if isinstance(slot.child, Plan):
+                    # Reservation isolates the suffix from the prefix, not
+                    # the converter's own optional-before-required rules.
+                    slot.child.promote(0, PROMOTE_INF, mutate, flag)
                 continue
             opt = optionality[i]
             if isinstance(slot.child, Plan):
@@ -2267,10 +2382,11 @@ def option_strings(name):
 
 
 def validate_option_string(s):
-    "v1's rule: '-X' (one alphanumeric) or '--xxx' (at least two chars)."
+    "'-X' (one ASCII letter or digit) or '--xxx' (at least two chars)."
     ok = (isinstance(s, str)
           and s.startswith('-')
-          and (((len(s) == 2) and s[1].isalnum())
+          and (((len(s) == 2) and s[1] in
+                'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
                or ((len(s) >= 4) and s.startswith('--'))))
     if not ok:
         raise ConfigurationError(f"{_r(s)} is not a legal option string")
@@ -2701,12 +2817,6 @@ class SignaturePlan(Plan):
                 # logic and just work.
                 child = TuplePlan(annotation, parameter.name, context.construction)
             elif is_repeat_group(annotation):
-                if not context.top:
-                    raise ConfigurationError(
-                        f"converter {_r(context.name)}: {where} takes a "
-                        f"multi-parameter converter; windowed "
-                        f"groups on `*args` inside a converter "
-                        f"aren't in the grammar yet")
                 declarations = context.child_declarations.get(parameter.name)
                 child = WindowPlan(
                     annotation, where, context.construction.under(declarations))
@@ -2840,16 +2950,15 @@ class SignaturePlan(Plan):
                     f"{suggest_paths(context.slots, context.options, [param])}")
 
     def reserve_trailing_arguments(self, context):
-        "Reserve required operands that follow an absorbing converter."
-        # uniform end-reservation: a required leaf operand that FOLLOWS an
+        "Reserve named operands that follow an absorbing converter."
+        # uniform end-reservation: a bounded operand group that FOLLOWS an
         # absorbing converter (one that consumes unboundedly -- its own *args)
-        # is reserved from the END, so the absorber leaves room for it.  It's
-        # a named param, so it's delivered by keyword like any other trailing
-        # operand.
+        # is reserved from the END, so repetition leaves room for it. Required
+        # and optional slots retain their own requiredness; reservation is
+        # not promotion. Invocation handles the final Python argument binding.
         absorbing = False
         for slot in context.slots:
-            if (absorbing and slot.required
-                    and isinstance(slot.child, Terminal)):
+            if absorbing and slot.child.maximum is not None:
                 slot.trailing = True
                 continue
             if slot.repeat or (not isinstance(slot.child, Terminal)
@@ -2948,9 +3057,8 @@ class WindowPlan(SignaturePlan):
     2026-08-05: the fixed-arity staging is dead)--and the group's
     options bind to instances by position, the window rule.  Built
     with a fresh memo: windowed-ness is a property of this use
-    site, not of the converter.  Every parameter must be a
-    terminal (a converter inside a *args group is still out of
-    the grammar).
+    site, not of the converter. Nested converters use the same recursive
+    filling machinery; an incomplete instance fails without backtracking.
     """
     __slots__ = ()
     windowed = True
@@ -2958,13 +3066,7 @@ class WindowPlan(SignaturePlan):
     def __init__(self, callable, context, construction):
         # unshared, but keeping what was said about it from above
         super().__init__(callable, construction.fresh(construction.overlay))
-        for slot in self.slots:
-            if not isinstance(slot.child, Terminal):
-                raise ConfigurationError(
-                    f"{context}: converter {_r(slot.child.name)} on "
-                    f"{_r(slot.name)} inside a `*args` group awaits the "
-                    f"streaming driver")
-        if not self.maximum:
+        if self.maximum == 0:
             raise ConfigurationError(
                 f"{context}: a `*args` converter group must be able to "
                 f"consume at least one argument per instance")

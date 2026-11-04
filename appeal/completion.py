@@ -10,12 +10,15 @@
 #
 # What completion supports: it classifies tokens with the engine's own
 # rules (is_option_token, parse_short_options--one scanner, shared) and
-# walks the words before the cursor tolerantly through the tables,
-# offering option strings and command words.  It never runs a
+# walks the words before the cursor tolerantly through the tables for command
+# boundaries and value positions. Option availability comes from a partial
+# structural scan by the real engine, including repeated-instance ownership.
+# It never runs a
 # converter, so it can't offer values a converter would compute; for an
 # operand it stands down and the shell's file completion takes over.
 
 from . import backend, frontend
+from _collections import deque
 import os
 import sys
 from . import AppealConfigurationError, UsageError, _r, escaped
@@ -70,9 +73,10 @@ def completion_table(plan):
     """
     The completion table for one command (see
     complete_command for the shape).  Plain data plus
-    converter references--plain data.
+    converter references, plus the source Plan for structural option scanning.
     """
     options = {}
+    option_counts = {}
     values = {}
     hidden = set()                      # recognized, never offered: the
                                         # table keeps a hidden option's
@@ -99,6 +103,9 @@ def completion_table(plan):
                       or kind[:2] in ('w:', 's:'))
         for s in o.strings:
             options[s] = (o.key, nargs, repeatable)
+        option_counts[o.key] = (o.child.operand_counts
+                               if isinstance(o, (frontend.GroupOption, frontend.Fold))
+                               else frozenset((nargs,)))
         if nargs:
             values[o.key] = o.operand_converters
 
@@ -120,6 +127,13 @@ def completion_table(plan):
                 else:
                     operands.append(child.converter)
                 continue
+            if s.repeat:
+                # Sub-options repeat along with their enclosing positional
+                # converter, even though their own Plan isn't windowed.
+                for _, rule in child.all_options():
+                    for spelling in rule.strings:
+                        key, nargs, _ = options[spelling]
+                        options[spelling] = key, nargs, True
             # a nonterminal that carries completions speaks for its
             # sole operand: `hue: color` completes with color's
             # completions, even though color's grammar wraps a str
@@ -135,7 +149,10 @@ def completion_table(plan):
 
     walk(plan)
     return {
+        'plans': (plan,),
+        'completion_trial_limit': sum(plan.count_pattern()),
         'options': options,
+        'option_counts': option_counts,
         'help': tuple(plan.help_option_strings()),
         'values': values,
         'operands': tuple(operands),
@@ -160,12 +177,15 @@ def head_completion_table(plans):
     the eras after it contribute no positions; minimum sums, maximum
     sums or is None once any era's is.
     """
+    plans = tuple(plans)
     options, values, hidden, operands = {}, {}, set(), []
+    option_counts = {}
     singles, run, repeat = set(), None, None
     minimum, maximum = 0, 0
     for plan in plans:
         table = completion_table(plan)
         options.update(table['options'])
+        option_counts.update(table['option_counts'])
         values.update(table['values'])
         hidden.update(table['hidden'])
         if repeat is None:
@@ -180,7 +200,10 @@ def head_completion_table(plans):
         maximum = (None if maximum is None or table['maximum'] is None
                    else maximum + table['maximum'])
     return {
+        'plans': plans,
+        'completion_trial_limit': sum(sum(plan.count_pattern()) for plan in plans),
         'options': options,
+        'option_counts': option_counts,
         'help': (),
         'values': values,
         'operands': tuple(operands),
@@ -209,6 +232,7 @@ def completion_set_table(node):
             'commands': {word: entry_for(child._children[word])
                          for word in child._visible_table()},
             'repeat': child._node_repeat,
+            'required': not child._default_valid,
         }
     head_plans = node._head_plans()
     head = head_completion_table(head_plans) if head_plans else None
@@ -218,6 +242,7 @@ def completion_set_table(node):
         'global': head,
         'minimum': head['minimum'] if head is not None else 0,
         'repeat': node.repeat,
+        'required': not node._default_valid,
     }
 
 
@@ -249,8 +274,16 @@ def completions_set(node, words, prefix=''):
     return complete_command_set(completion_set_table(node), words, prefix)
 
 
+def _short_classifiers(options):
+    classifiers = (set(), set(), set())
+    for string, (_, nargs, _) in options.items():
+        if len(string) == 2:
+            classifiers[0 if not nargs else 1 if nargs == 1 else 2].add(string[1])
+    return classifiers
+
+
 def _completion_scan(options, words, maximum=None, boundary=None,
-                     minimum=None, verbatim=(frozenset(), None)):
+                     minimum=None, verbatim=(frozenset(), None), option_counts=None):
     """
     A forgiving pass over the words already typed.  options maps
     each option string to (key, nargs, repeatable).  Returns
@@ -271,20 +304,10 @@ def _completion_scan(options, words, maximum=None, boundary=None,
     operands = 0
     pending = None
     force_positional = False
+    option_counts = option_counts or {}
     # the short-option chars by arity, for parse_short_options: no
     # opargs (these bundle), exactly one, and two or more
-    flag = set()
-    oparg = set()
-    opargs = set()
-    for string, (key, nargs, repeatable) in options.items():
-        if len(string) != 2:
-            continue
-        if not nargs:
-            flag.add(string[1])
-        elif nargs == 1:
-            oparg.add(string[1])
-        else:
-            opargs.add(string[1])
+    flag, oparg, opargs = _short_classifiers(options)
     def get_classifiers():
         return flag, oparg, opargs
 
@@ -292,9 +315,13 @@ def _completion_scan(options, words, maximum=None, boundary=None,
     for index, word in enumerate(words):
         if pending:
             key, nargs, remaining = pending
-            remaining -= 1
-            pending = (key, nargs, remaining) if remaining else None
-            continue
+            optional = nargs - remaining in option_counts.get(key, ())
+            if optional and (word == '--' or backend.is_option_token(word, get_classifiers)):
+                pending = None
+            else:
+                remaining -= 1
+                pending = (key, nargs, remaining) if remaining else None
+                continue
         if (word == '--' and not force_positional
                 and not (run is not None and operands > run)):
             force_positional = True             # for this scan, like the era
@@ -320,13 +347,14 @@ def _completion_scan(options, words, maximum=None, boundary=None,
             if not repeatable:
                 used.add(name)
                 used.add(key)
-            if nargs and '=' not in word:
-                pending = (key, nargs, nargs)
+            remaining = nargs - int('=' in word)
+            if remaining > 0:
+                pending = (key, nargs, remaining)
             continue
         # a short bundle: carve it with the parser's own
         # parse_short_options, so completion can never disagree with
-        # the parse.  A bad token (unknown char, misplaced multi-value
-        # option) gets no opinion at all--completion never raises.
+        # the parse. An unknown option gets no opinion at all--completion
+        # never raises.
         try:
             carved = list(backend.parse_short_options(word, (flag, oparg, opargs)))
         except UsageError:
@@ -337,8 +365,9 @@ def _completion_scan(options, words, maximum=None, boundary=None,
             if not repeatable:
                 used.add(name)
                 used.add(key)
-            if nargs and arg is None:           # nothing attached: the
-                pending = (key, nargs, nargs)   # value is the next word(s)
+            remaining = nargs - int(arg is not None)
+            if remaining > 0:
+                pending = (key, nargs, remaining)
     return used, operands, pending, force_positional, None
 
 
@@ -371,30 +400,116 @@ def _value_candidates(converter, prefix):
     return sorted(out)
 
 
-def _pending_candidates(table, pending, prefix):
+def _pending_candidates(table, pending, prefix, used=(), words=()):
     key, nargs, remaining = pending
     value_converters = table['values'].get(key) or ()
     index = nargs - remaining
+    if (index in table.get('option_counts', {}).get(key, ())
+            and (prefix in ('-', '--') or backend.is_option_token(
+                prefix, lambda: _short_classifiers(table['options'])))):
+        return _option_candidates(table, used, prefix, words)
     converter = value_converters[index] if index < len(value_converters) else None
     return _value_candidates(converter, prefix)
 
 
-def _option_candidates(table, used, prefix):
+def scan_prefix(table, words):
+    "Return the real scanner paused at the cursor; never execute converters."
+    words = deque(words)
+    handlers = {}
+    forced = False
+    parser = None
+    for plan in table['plans']:
+        parser = backend.Engine(words, backend.converter_for(plan)(), dashdash=forced)
+        parser.enter(parser.root)
+        parser.seed(handlers)
+        try:
+            parser._loop(partial=True)
+        except UsageError:
+            return None
+        handlers = parser.handlers
+        forced = parser.force_positional
+    return parser
+
+
+def available_options(table, words):
+    parser = scan_prefix(table, words)
+    return set() if parser is None or parser.force_positional else set(parser.handlers)
+
+
+def _option_candidates(table, used, prefix, words=()):
     hidden = table['hidden']
+    available = available_options(table, words)
     candidates = [s for s, (key, nargs, repeatable)
                   in table['options'].items()
                   if s.startswith(prefix) and s not in hidden
+                  and s in available
                   and s not in used and key not in used]
     candidates.extend(s for s in table.get('help', ())
                       if s.startswith(prefix))
     return sorted(set(candidates))
 
 
-def _operand_candidates(table, operands, prefix):
+def _operand_candidates(table, operands, prefix, words=()):
+    if any(plan.absorbs for plan in table['plans']):
+        return sorted({value for converter in operand_converters(table, words)
+                       for value in _value_candidates(converter, prefix)})
     slots = table['operands']
     converter = (slots[operands] if operands < len(slots)
                  else table['repeat'])
     return _value_candidates(converter, prefix)
+
+
+def operand_converters(table, words):
+    "Find the cursor's possible destinations using the real structural parser."
+    # A distinct string object lets us recognize the cursor in Raw records,
+    # even if the user's input happens to contain the same text.
+    class Cursor(str):
+        pass
+    cursor = Cursor('completion')
+    plans = table['plans']
+    # Beyond the fixed boundary and one repetition period, later operands
+    # repeat destinations already encountered. These are the same structural
+    # bounds used to derive accepted argument counts, not a completion grammar.
+    limit = table['completion_trial_limit']
+    converters = []
+    for future in range(limit + 1):
+        remaining = deque((*words, cursor, *('future',) * future))
+        handlers = {}
+        forced = False
+        for plan in plans:
+            parser = backend.Engine(remaining, backend.converter_for(plan)(),
+                                    dashdash=forced)
+            parser.enter(parser.root)
+            parser.seed(handlers)
+            try:
+                parser._loop()
+            except UsageError:
+                # An unfinished call at/after the cursor is fine. A hole
+                # before it is not: the parser never reaches the cursor.
+                failed = True
+            else:
+                failed = False
+            for record in parser.pending:
+                if isinstance(record, backend.Raw) and record.text is cursor:
+                    converter = record.converter
+                    # A one-operand wrapper may provide its own completions
+                    # (color(hue), for example). Preserve that public hook,
+                    # rather than offering its underlying str converter.
+                    owner = next((call for call in parser.entered
+                                  if any(value is record for value in
+                                         call.invocation.values())), None)
+                    while owner is not None:
+                        function = owner.invocation.plan.callable
+                        if getattr(function, 'completions', None) is not None:
+                            converter = function
+                        owner = owner.parent
+                    if not any(converter is c for c in converters):
+                        converters.append(converter)
+            if failed:
+                break
+            handlers = parser.handlers
+            forced = parser.force_positional
+    return converters
 
 
 def complete_command(table, words, prefix=''):
@@ -414,17 +529,18 @@ def complete_command(table, words, prefix=''):
     shell's business (empty list = no opinion = filenames).
     """
     used, operands, pending, force_positional, _ = _completion_scan(
-        table['options'], words, verbatim=table['verbatim'])
+        table['options'], words, verbatim=table['verbatim'],
+        option_counts=table.get('option_counts'))
     if pending:
-        return _pending_candidates(table, pending, prefix)
+        return _pending_candidates(table, pending, prefix, used, words)
     if _verbatim_here(table, operands):
         return []       # anything goes here: no opinion
     if prefix.startswith('-') and not force_positional:
-        return _option_candidates(table, used, prefix)
+        return _option_candidates(table, used, prefix, words)
     maximum = table.get('maximum')
     if maximum is not None and operands >= maximum:
         return []       # saturated: nothing more to say here
-    return _operand_candidates(table, operands, prefix)
+    return _operand_candidates(table, operands, prefix, words)
 
 
 def _verbatim_here(table, operands):
@@ -458,14 +574,19 @@ def complete_command_set(table, words, prefix=''):
     root_words = set(commands)
 
     stack = [{'commands': commands, 'repeat': table.get('repeat', False),
+              'required': table.get('required', False),
               'entered': False}]
 
-    def resolvable():
-        out = set()
+    def available_sets():
+        "Use the same eligible sets for word resolution and suggestions."
         for depth, frame in enumerate(reversed(stack)):
             if (depth == 0 and not frame['entered']) or frame['repeat']:
-                out.update(frame['commands'])
-        return out
+                yield frame
+            if frame['required'] and not frame['entered']:
+                break
+
+    def resolvable():
+        return {word for frame in available_sets() for word in frame['commands']}
 
     index = 0
     g = table['global']
@@ -473,19 +594,19 @@ def complete_command_set(table, words, prefix=''):
         used, operands, pending, forced, leftover = _completion_scan(
             g['options'], words, maximum=g.get('maximum'),
             boundary=root_words, minimum=table['minimum'],
-            verbatim=g['verbatim'])
+            verbatim=g['verbatim'], option_counts=g.get('option_counts'))
         if leftover is None:
             if pending:
-                return _pending_candidates(g, pending, prefix)
+                return _pending_candidates(g, pending, prefix, used, words)
             if _verbatim_here(g, operands):
                 return []
             if prefix.startswith('-') and not forced:
-                return _option_candidates(g, used, prefix)
+                return _option_candidates(g, used, prefix, words)
             if operands >= table['minimum']:
                 out = sorted(w for w in root_words
                              if w.startswith(prefix))
-                return out or _operand_candidates(g, operands, prefix)
-            return _operand_candidates(g, operands, prefix)
+                return out or _operand_candidates(g, operands, prefix, words)
+            return _operand_candidates(g, operands, prefix, words)
         index = leftover
 
     while True:
@@ -497,11 +618,10 @@ def complete_command_set(table, words, prefix=''):
                           if w.startswith(prefix))
         word = words[index]
         entry = target = None
-        for depth, frame in enumerate(reversed(stack)):
-            if (depth == 0 and not frame['entered']) or frame['repeat']:
-                if word in frame['commands']:
-                    entry, target = frame['commands'][word], frame
-                    break
+        for frame in available_sets():
+            if word in frame['commands']:
+                entry, target = frame['commands'][word], frame
+                break
         if entry is None:
             return []           # half-typed nonsense: no opinion
         while stack[-1] is not target:
@@ -513,6 +633,7 @@ def complete_command_set(table, words, prefix=''):
             # set, flexible boundary
             stack.append({'commands': entry['commands'],
                           'repeat': entry.get('repeat', False),
+                          'required': entry.get('required', False),
                           'entered': False})
             parent = entry['parent']
             sub_words = resolvable()
@@ -521,20 +642,21 @@ def complete_command_set(table, words, prefix=''):
                                  maximum=parent.get('maximum'),
                                  boundary=sub_words,
                                  minimum=parent.get('minimum', 0),
-                                 verbatim=parent['verbatim']))
+                                 verbatim=parent['verbatim'],
+                                 option_counts=parent.get('option_counts')))
             if leftover is None:
                 if pending:
-                    return _pending_candidates(parent, pending, prefix)
+                    return _pending_candidates(parent, pending, prefix, used, words[index:])
                 if _verbatim_here(parent, operands):
                     return []
                 if prefix.startswith('-') and not forced:
-                    return _option_candidates(parent, used, prefix)
+                    return _option_candidates(parent, used, prefix, words[index:])
                 if operands >= parent.get('minimum', 0):
                     out = sorted(w for w in sub_words
                                  if w.startswith(prefix))
                     return out or _operand_candidates(parent, operands,
-                                                      prefix)
-                return _operand_candidates(parent, operands, prefix)
+                                                      prefix, words[index:])
+                return _operand_candidates(parent, operands, prefix, words[index:])
             index += leftover
             continue
         # a leaf command: greedy saturation is its boundary when
@@ -543,14 +665,14 @@ def complete_command_set(table, words, prefix=''):
         used, operands, pending, forced, leftover = _completion_scan(
             entry['options'], words[index:],
             maximum=entry.get('maximum') if chain else None,
-            verbatim=entry['verbatim'])
+            verbatim=entry['verbatim'], option_counts=entry.get('option_counts'))
         if leftover is None:
             if pending:
-                return _pending_candidates(entry, pending, prefix)
+                return _pending_candidates(entry, pending, prefix, used, words[index:])
             if _verbatim_here(entry, operands):
                 return []
             if prefix.startswith('-') and not forced:
-                return _option_candidates(entry, used, prefix)
+                return _option_candidates(entry, used, prefix, words[index:])
             maximum = entry.get('maximum')
             if (chain and maximum is not None
                     and operands >= maximum):
@@ -558,7 +680,7 @@ def complete_command_set(table, words, prefix=''):
                 # here (the open window's options handled above)
                 return sorted(w for w in chain
                               if w.startswith(prefix))
-            return _operand_candidates(entry, operands, prefix)
+            return _operand_candidates(entry, operands, prefix, words[index:])
         index += leftover
 
 

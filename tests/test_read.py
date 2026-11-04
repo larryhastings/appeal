@@ -496,7 +496,7 @@ class TestValidatedInput(unittest.TestCase):
         self.assertEqual(appeal.read_iterable(command, [['3']]), [3])
         app = appeal.Appeal(name='probe')
         app.command()(command)
-        self.assertEqual(app.process(['command', '3']).result, 3)
+        self.assertEqual(app.process(['command', '3']), 3)
 
     def test_range_validator_contract_and_clamping(self):
         validator = appeal.validate_range(1, 3)
@@ -590,11 +590,11 @@ class TestValidatedInput(unittest.TestCase):
             @app.precommand()
             def configured(*, value: validator = 1):
                 return value
-            self.assertEqual(app.process([]).result, 2)
+            self.assertEqual(app.process([]), 2)
             config['value'] = '2'
             with self.assertRaises(appeal.DataError):
                 app.process([])
-            self.assertEqual(app.process(['--value', '3']).result, 3)
+            self.assertEqual(app.process(['--value', '3']), 3)
 
     def test_composed_validators_convert_once_and_run_both_checks(self):
         events = []
@@ -657,13 +657,13 @@ class TestValidatedInput(unittest.TestCase):
             @app.precommand()
             def command(*, choice: annotation = True):
                 return choice
-            self.assertIs(app.process([]).result, False)
-            self.assertIs(app.process(['--choice', 'yes']).result, True)
+            self.assertIs(app.process([]), False)
+            self.assertIs(app.process(['--choice', 'yes']), True)
             config['choice'] = 'false'
             with self.assertRaises(appeal.DataError):
                 app.process([])
             # An argv override still prevents conversion of losing config.
-            self.assertIs(app.process(['--choice', 'no']).result, False)
+            self.assertIs(app.process(['--choice', 'no']), False)
             with self.assertRaises(appeal.UsageError):
                 app.process(['--choice', 'garbage', '--choice', 'false'])
 
@@ -1067,7 +1067,7 @@ class TestFlattenedMapping(unittest.TestCase):
         self.assertEqual(schema['required'], ['host', 'port'])
         self.assertEqual(appeal.read_mapping(plan, {'host': 'example', 'port': 22}),
                          ('example', 22))
-        self.assertEqual(app.process(['command', 'example', '22']).result,
+        self.assertEqual(app.process(['command', 'example', '22']),
                          ('example', 22))
         self.assertEqual(plan.clone().mapping_fields, plan.mapping_fields)
 

@@ -62,15 +62,9 @@ def _subject(subject: str = ''):
     return subject
 
 
-def run_nothing():
-    """
-    The stock default for a command that has subcommands: when the
-    line stops at the command and names none of them, the command's
-    body has run, and nothing else happens (Larry, 2026-09-18:
-    subcommands are never required; a node's own @default() replaces
-    this).
-    """
-    pass
+def default_wrapper(callable):
+    "Run a command and its recursive converters without imposing result policy."
+    return callable()
 
 
 def _vet_default(callable, words):
@@ -202,11 +196,11 @@ class AppealError(Exception):
     """
     The umbrella: every exception Appeal raises derives from it
     (v1's AppealBaseException role), so `except AppealError` means
-    "anything Appeal raised".  It also has one job of its own:
-    raise it FROM YOUR COMMAND for a runtime failure that should
-    stop the program with a polite message but *without* usage
-    (the command line was fine)--main() prints `error: ...` and
-    exits 1.
+    "anything Appeal raised". Raise CommandError for an expected runtime
+    failure without usage, or UsageError for invalid input. run() renders
+    those through the error and usage templates respectively. Other
+    exceptions, including ConfigurationError and a bare AppealError,
+    propagate normally.
 
     The message is Markdown (Larry, 2026-09-21): `**bold**`, `code`,
     `[text]{.role}` spans, paragraphs, lists--whatever you write
@@ -215,8 +209,8 @@ class AppealError(Exception):
     name that command's parameters and render as the usage line
     spells them.  Data goes in a code span or through escaped().
     str() is the plain text; .markdown is the source; .document is
-    big's tree; render(sheet) paints it.  Appeal never wraps a
-    message--the terminal does.  The Markdown is parsed on
+    big's tree; render(sheet) paints it. Diagnostic templates render and
+    wrap the message through the Markdown pipeline. The Markdown is parsed on
     construction, so malformed markup raises a ConfigurationError
     where the message was written.
     """
@@ -297,11 +291,9 @@ class DataError(AppealError):
     """
     def __init__(self, message, usage=None, param=None):
         super().__init__(message)
-        # usage: the error's TRAILER--a callable usage(file) -> str that
-        # renders what prints under the message (a `usage: <line>`, or a
-        # base-help page) for that output stream, or None.  Attached at
-        # the dispatch boundary (see _scan_node); the catchers (run(),
-        # the REPL) call it with their error stream.
+        # Optional callable usage(file) -> str supplies the template's usage
+        # data, without a "usage:" label. Internal callbacks also carry units
+        # so rendering preserves operand grouping and hanging indentation.
         self.usage = usage
         # the parameter/option name the error is ABOUT, when one
         # is knowable--structural provenance, so callers (the
@@ -334,6 +326,10 @@ class CommandError(AppealError):
     def __init__(self, message, exit_code=1):
         super().__init__(message)
         self.exit_code = exit_code
+
+
+class _MissingCommand(UsageError):
+    "Select the missing-command template without inspecting message text."
 
 
 # Deliberate public exports. Internal callers use the owning module; importing
@@ -554,12 +550,12 @@ def _vet_restriction(restriction, where):
 
 class Processor:
     """
-    One execution of one command line--the object app.process() hands
-    back (like a subprocess.Popen: not reusable, it represents a run).
+    One execution of one command line, constructed explicitly when a caller
+    wants the execution log as well as the result.
     Construct it with the app and call it with an argv to run the line
     (streaming: parse, convert, and dispatch left to right); afterward
-    it carries the outcome.  app.process() is the shortcut that builds
-    one, calls it, and returns it.
+    it carries the outcome. app.process() builds one and returns the result
+    of calling it, not the Processor itself.
 
     result is the invoked command's return value.  instances is the
     run's execution log, appended mechanically in execution order: one
@@ -577,38 +573,36 @@ class Processor:
         if not self.app.root._lazy:         # eager: build every command's plan
             self.app._compile_all()         # up front (once) so config errors
                                             # surface at startup, not on invoke
-        # Scan and queue calls without running user converters or handlers.
-        # Save structural errors so immediate actions such as help can run
-        # first. If none halts execution, raise the saved error or execute
-        # the remaining calls in order. A later conversion error does not
-        # undo an earlier command; see [[streaming-dispatch]].
-        state = backend.ParseState(args)
-        staged = state.staged
-        problem = None
-        try:
-            self.app._scan_node(state, top=True)
-        except AppealDataError as e:
-            problem = e
-        env = {}                            # class-as-app instance store
+        # Retry preparation after immediate handlers, never retain input errors.
+        args = tuple(args)
+        env = {}
         self.result = None
-        deferred = _deque()
-        # Immediate actions (including help) precede structural errors.
-        # Consume the scan's queue, saving only work that must wait.
-        while staged:
-            call = staged.popleft()
-            if not call.immediate:
-                deferred.append(call)
-                continue
-            self.result = call.execute(self, env)
-            if backend.halts(self.result):         # an immediate era halted: done
-                return self.result
-        if problem is not None:
-            raise problem
-        while deferred:
-            call = deferred.popleft()
-            self.result = call.execute(self, env)
-            if backend.halts(self.result):
+        for retry in (True, False):
+            state = backend.ParseState(args)
+            try:
+                self.app._scan_node(state, top=True)
+                if not retry:
+                    break
+                retry = False
+            except AppealDataError:
+                if not retry:
+                    raise
+
+            deferred = _deque()
+            while state.staged:
+                call = state.staged.popleft()
+                if call.immediate:
+                    self.result = call.execute(self, env)
+                else:
+                    deferred.append(call)
+            if not retry:
+                state.staged = deferred
                 break
+
+        while state.staged:
+            call = state.staged.popleft()
+            if not call.immediate:  # Immediate calls already ran before retry.
+                self.result = call.execute(self, env)
         return self.result
 
     def __repr__(self):
@@ -676,8 +670,10 @@ class Appeal:
                  script=_sys.argv[0],
                  strict=True,
                  stylesheet=None,
-                 version=None):
+                 version=None,
+                 wrapper=default_wrapper):
         self.name = name
+        self.wrapper = wrapper
         # the module that called Appeal(): its docstring is the program's
         # documentation when nothing outranks it (Larry, 2026-09-18).
         # Read off the calling frame, skipping Appeal's own frames (a
@@ -722,8 +718,6 @@ class Appeal:
                                            # when the path resolves
                                            # mapping (filled by the user later)
         self._node_default = None # this node's default command
-        self._node_default_valid = True   # @default(valid=): a line stopping
-                                          # here is a valid way to run the program
         self._node_repeat = False # this node's set cycles
         self._node_restriction = None   # 'hidden' / 'deprecated' (Larry,
                                         # 2026-09-10): command(restriction=)
@@ -848,9 +842,8 @@ class Appeal:
             raise AppealConfigurationError(
                 f"margin must be None or a positive int, not {_r(margin)}")
         self.margin = margin
-        # the help template: ONE string, six {sections}, its headings
-        # Markdown, yours to replace.  Loaded lazily (it lives in render, which
-        # pulls big/markdown) so a successful dispatch never imports render.
+        # Per-application Markdown templates, loaded lazily so successful
+        # dispatch does not import the presentation machinery.
         self._templates = None
         # NO lock (ruled 2026-08-22; Larry confirmed 2026-09-17): builds are idempotent and cache installs
         # are atomic (setdefault / attribute assignment), so racing first-parses
@@ -860,15 +853,16 @@ class Appeal:
 
     @property
     def templates(self):
-        "The help template; loaded from render lazily (off the fast path)."
-        if self._templates is None:
-            from .presentation import default_template
-            self._templates = default_template
-        return self._templates
+        "Mutable Markdown templates, shared by this application's command nodes."
+        root = self.root
+        if root._templates is None:
+            from .presentation import default_templates
+            root._templates = dict(default_templates)
+        return root._templates
 
     @templates.setter
     def templates(self, value):
-        self._templates = value
+        self.root._templates = value
 
     def _init_caches(self):
         # lock-free lazy caches (ruled 2026-08-22, Larry confirmed 2026-09-17: no Lock).  Builds are
@@ -1083,6 +1077,10 @@ class Appeal:
             root._help_enabled = bool(root._precommand_options.get('help')
                                       or 'help' in root._children)
             root._refuse_bodyless_parents()
+            for node in (root,) + tuple(node for _, node in root._iter_nodes()):
+                if node._node_default is not None and not node._has_commands:
+                    raise AppealConfigurationError(
+                        f"default command for {_r(node._prog())} requires named commands")
             root._vet_topics()
             root._definitions_dirty = False
         finally:
@@ -1162,9 +1160,9 @@ class Appeal:
         (minus what the command claims), in place of the node's
         default_mappings policy.
         """
+        options = options or ('-h', '--help')
         for o in options:
             frontend.validate_option_string(o)
-        options = options or ('-h', '--help')
         if self.parent is not None:
             self._help_strings = options
             self._plans.pop('help', None)
@@ -1173,17 +1171,18 @@ class Appeal:
 
     def map_version_options(self, *options):
         "Map the version option: --version by default, or exactly these."
+        options = options or ('--version',)
         for o in options:
             frontend.validate_option_string(o)
-        self._request_mapping('version_options', options or ('--version',))
+        self._request_mapping('version_options', options)
 
-    def map_help_command(self, command='help'):
+    def map_help_command(self, name='help'):
         "Map the help command, for a program with commands."
-        self._request_mapping('help_command', self._command_word(command))
+        self._request_mapping('help_command', self._command_word(name))
 
-    def map_version_command(self, command='version'):
+    def map_version_command(self, name='version'):
         "Map the version command, for a program with commands and a version."
-        self._request_mapping('version_command', self._command_word(command))
+        self._request_mapping('version_command', self._command_word(name))
 
     def _refuse_bodyless_parents(self):
         """
@@ -1235,7 +1234,7 @@ class Appeal:
                 from .presentation import topic_corpus
                 print(render_help_page(
                     (), topic_corpus(topic, root._topics[topic]),
-                    root.templates,
+                    root.templates['help'],
                     margin=help_margin(root.margin, _sys.stdout),
                     file=_sys.stdout, stylesheet=root.stylesheet,
                     plain_stylesheet=root.plain_stylesheet,
@@ -1284,7 +1283,7 @@ class Appeal:
                 doc=node._page_doc(), topics=node._page_topics())
             text = render_help_page(
                 node._head_usage_units(),
-                corpus, node.templates, margin=help_margin(node.margin, _sys.stdout),
+                corpus, node.templates['help'], margin=help_margin(node.margin, _sys.stdout),
                 file=_sys.stdout, stylesheet=node.stylesheet,
                 plain_stylesheet=node.plain_stylesheet,
                 suppress=suppress,
@@ -1295,7 +1294,7 @@ class Appeal:
             text = render_help_page(
                 node._head_usage_units(),
                 page_corpus(plan, node._head_plans()),
-                root.templates,
+                root.templates['help'],
                 margin=help_margin(root.margin, _sys.stdout),
                 file=_sys.stdout, stylesheet=root.stylesheet,
                 plain_stylesheet=root.plain_stylesheet,
@@ -1353,23 +1352,8 @@ class Appeal:
 
     @property
     def _default(self):
-        """
-        The handler for a line that stops at this node: the node's own
-        (@node.default()), else the stock--at the root, the polite
-        refusal (Larry, 2026-09-22, reversing 2026-09-09's orientation
-        page: the command is required, so its absence is an error like
-        any missing operand's); at a command, nothing (Larry,
-        2026-09-18: a local decision, never a program-wide knob).
-        """
-        if self._node_default is not None:
-            return self._node_default
-        return self._require_command if self is self.root else run_nothing
-
-    def _require_command(self):
-        # the stock root default: a usage error, which the dispatch
-        # boundary dresses in the overview trailer (the usage line and
-        # the pointer at the command list)
-        raise UsageError("no command specified")
+        "The explicit default handler, or None."
+        return self._node_default
 
     @staticmethod
     def _command_word(name, callable=None):
@@ -1516,26 +1500,22 @@ class Appeal:
             rows.append((word, blocks))
         return rows
 
-    def default(self, *, valid=True):
+    def default(self):
         """
         The command run when the line stops at this node--for the
-        root, a line naming no command (replacing the stock one,
-        which reports that no command was given); for a subcommand
+        root, a line naming no command; for a subcommand
         node (db_command = app.command('db'); @db_command.default()),
-        a line ending at the parent (replacing the stock nothing).
+        a line ending at the parent. Without a default, a named command is required.
         Called with the command words that reach the node, splatted--
         none at the root, 'db' under db--so `def show(*words):
         app.help(*words)` serves any node (Larry, 2026-09-18).  Never
         a string.
 
-        valid (Larry, 2026-09-22) says whether a line that stops here
-        is a valid way to run the program.  True: the command is
-        optional--usage brackets it, `[<COMMAND>]`, and nothing before
-        it is promoted to required on its account.  False: the handler
-        is there to chide--usage shows `<COMMAND>` unbracketed, a
-        required operand, so every optional operand before it is
-        promoted.  The stock root default is valid=False; a
-        subcommand set's stock nothing is valid=True.
+        The node must have named commands when definitions are finalized.
+        A default without any named commands is a ConfigurationError.
+
+        Defining a default makes command selection optional. Without one,
+        named commands are required, at both root and subcommand levels.
         """
         def decorator(callable):
             # vetted here, at decoration, for a function or a lambda:
@@ -1547,21 +1527,14 @@ class Appeal:
             if not _defined_in_class(callable):
                 _vet_default(callable, self._words())
             self._node_default = callable
-            self._node_default_valid = valid
             self._invalidate()
             return callable
         return decorator
 
     @property
     def _default_valid(self):
-        """
-        Is a line that stops at this node a valid way to run the
-        program?  The handler's word (@default(valid=)); the stock
-        root handler says no, a set's stock nothing says yes.
-        """
-        if self._node_default is not None:
-            return self._node_default_valid
-        return self is not self.root
+        "An explicit default makes the command optional."
+        return self._node_default is not None
 
     def precommand(self, *, index=-1, share=False, immediate=False):
         """
@@ -1830,7 +1803,7 @@ class Appeal:
                 doc=self._page_doc(), topics=self._page_topics())
             return render_help_page(
                 self._head_usage_units(),
-                corpus, self.templates,
+                corpus, self.templates['help'],
                 margin=help_margin(self.margin, file),
                 file=file, stylesheet=self.stylesheet,
                 plain_stylesheet=self.plain_stylesheet,
@@ -1850,7 +1823,7 @@ class Appeal:
             corpus['summary'] = parsed['summary']
             corpus['documentation'] = parsed['documentation']
         return render_help_page(
-            self._head_usage_units(), corpus, self.templates,
+            self._head_usage_units(), corpus, self.templates['help'],
             margin=help_margin(self.margin, file),
             file=file, stylesheet=self.stylesheet,
             plain_stylesheet=self.plain_stylesheet,
@@ -1899,7 +1872,7 @@ class Appeal:
         print(self._overview_text(_sys.stdout, suppress))
         # returns None: help is a COMMAND implementation now
         # (ruled 2026-07-25; Larry confirmed 2026-09-17), and a command's return value is its
-        # exit status--text would sys.exit(text).  Capture stdout
+        # ordinary data, not an exit status. Capture stdout
         # for the text.
 
     def documentation(self, format):
@@ -2112,9 +2085,6 @@ class Appeal:
             raise AppealConfigurationError(
                 f"the precommand {_r(self._global.__name__)} has the "
                 f"same name as a command")
-        if not table and self._global is None:
-            raise AppealConfigurationError(
-                "no commands: use @app.command() or @app.precommand()")
         return table
 
     def _build(self, callable, **kwargs):
@@ -2578,104 +2548,43 @@ class Appeal:
         return order
 
     def process(self, args):
+        """Execute and return application data; propagate exceptions, print nothing.
+
+        For an execution log, construct Processor(self) and call it explicitly.
         """
-        Parse args and invoke the command.  Catches nothing.  Returns
-        the Processor for this run: its .result is the command's return
-        value, .instances the execution log.  (A shortcut for
-        Processor(app)(args); see Processor.)  Config is bound to the
-        app via Appeal(config=...).  Only main() defaults args to
-        sys.argv[1:] (Larry, 2026-09-17).
-        """
-        processor = Processor(self)
-        processor(args)
-        return processor
+        return Processor(self)(args)
 
     def run(self, args):
-        """
-        Parse and execute, print errors the polite way, RETURN the exit
-        code (the middle of the three: process() raises, main() exits).
-        Usage and data errors print `error: ...` to self.errors (default
-        sys.stderr--the POSIX diagnostic convention, so pipelines
-        reading stdout stay clean; resolved at error time, so
-        redirecting sys.stderr works) with the usage trailer, and
-        return 2; a CommandError prints its message alone and returns
-        its exit code; a help/version precommand's sys.exit becomes its
-        code; ^C returns 130; a command's nonzero int return is the
-        code; anything else is 0.  Errors are painted through the
-        program's stylesheet pair, as help is.
-        """
-        def error_stream():
-            # None resolves at error time, not at call time (tests
-            # and callers redirect sys.stderr)
+        """Execute with diagnostics; return 0 on success, independent of results."""
+        def stream():
             return self.errors if self.errors is not None else _sys.stderr
 
-        def sheet():
-            # render is imported lazily--only when an error actually
-            # prints, so the success path (and `import appeal`)
-            # never pays big's ~40ms
-            from .presentation import resolve_stylesheet
-            return resolve_stylesheet(self.stylesheet, error_stream(),
-                                      self.plain_stylesheet)
-
-        def error_prefix():
-            from .presentation import style
-            return sheet().render(style('error', 'error:'))
-
-        def print_trailer(trailer):
-            # trailer is a callable usage(file) -> str: it renders itself
-            # (colored on a tty, plain otherwise, wrapped to the stream)
-            # for the error stream--errors ride the pipeline too
-            # (2026-08-06).  A blank line sets it off from the error
-            # (Larry, 2026-09-09)
-            text = trailer(error_stream())
+        def diagnostic(key, error):
+            from .presentation import render_diagnostic
+            node = getattr(error, 'node', self)
+            text = render_diagnostic(node, self.templates[key], error, stream())
             if text:
-                print(file=error_stream())
-                print(text, file=error_stream())
+                print(text, file=stream())
 
         try:
-            result = Processor(self)(list(args))    # the command's return
-        except SystemExit as e:
-            # the precommand exits (program metadata: --version, help);
-            # run()'s contract is to RETURN the exit code.  Appeal's own
-            # exits carry an int (0, explicitly--Astra D04); a user's
-            # sys.exit(message) is a message--Python prints it to stderr
-            # and exits 1; reproduce that half of the contract too.
-            code = e.code
-            if isinstance(code, int):
-                return code
-            print(code, file=error_stream())
+            self.process(args)
+        except SystemExit as error:
+            if error.code is None:
+                return 0
+            if isinstance(error.code, int):
+                return error.code
+            print(error.code, file=stream())
             return 1
         except KeyboardInterrupt:
-            # a process ended by SIGINT dies quietly with 128+SIGINT
-            # (the shell already echoed ^C).  ONLY here (ruled
-            # 2026-07-09, Larry confirmed 2026-09-18): run() is the
-            # whole-program driver;
-            # process() stays raw--Appeal is an argument processor,
-            # not an environment
             return 130
-        except AppealDataError as e:
-            print(f"{error_prefix()} {e.render(sheet())}", file=error_stream())
-            # the dispatch boundary attaches a trailer to every data
-            # error that escapes a run (2026-09-06)
-            assert e.usage is not None
-            print_trailer(e.usage)
+        except AppealDataError as error:
+            diagnostic('default' if isinstance(error, _MissingCommand) else 'usage', error)
             return 2
         except AppealConfigurationError:
-            raise               # a bug in the program: traceback
-        except CommandError as e:
-            # the command failed on purpose: message, its chosen
-            # code, no usage (the command line was fine)
-            print(f"{error_prefix()} {e.render(sheet())}", file=error_stream())
-            return e.exit_code
-        except AppealError as e:
-            print(f"{error_prefix()} {e.render(sheet())}", file=error_stream())
-            return 1
-        # the same reading as backend._halts: an exit status is an int
-        # that isn't a bool.  True/False are answers, not verdicts--a
-        # command returning True ("it worked") mustn't exit 1.  Any
-        # other value, or none at all, is success.
-        if isinstance(result, int) and not isinstance(result, bool):
-            return result
+            raise
+        except CommandError as error:
+            diagnostic('error', error)
+            return error.exit_code
         return 0
 
     class Era:
@@ -2887,6 +2796,12 @@ class Appeal:
                 state.dashdash = True
                 continue
             if word not in table:
+                if not ran_a_command and self._has_commands and not self._default_valid:
+                    # A required subcommand cannot be bypassed by returning
+                    # to an ancestor's cycling command set.
+                    if not top:
+                        raise state.unexpected_remainder(self, word)
+                    raise state.unrecognized_word(self, word)
                 if not top:
                     # Let an ancestor recognize the word, remembering this
                     # node for suggestions if no ancestor recognizes it.
@@ -2899,6 +2814,7 @@ class Appeal:
             depth = len(self._words())
             state.path[depth:] = [word]
             child = self._children[word]
+            state.dashdash = False   # Every named command starts recognizing options.
             own, subsections = child._split_config(sections.get(word, {}))
             for era in child._command_eras():
                 # A bare command marker has no arguments to scan; its body
@@ -2925,12 +2841,17 @@ class Appeal:
     def _queue_default(self, state):
         """Queue this node's default when input ends without a subcommand.
 
-        Defaults apply only to nodes with commands. The no-op default queues
-        nothing, leaving the parent's result intact. Otherwise the handler runs
+        Defaults apply only to nodes with commands. An absent default is a
+        missing-command input error. An explicit handler runs
         during execution, after the preceding precommands and command bodies.
         """
-        if not self._has_commands or self._default is run_nothing:
+        if not self._has_commands:
             return
+        if self._default is None:
+            error = _MissingCommand('no command specified')
+            error.node = self
+            error.usage = backend.line_trailer(self, self._head_usage_units())
+            raise error
         assert not state.words
         converter = backend.converter_for(self._default_plan())()
         # Default handlers receive the command-path words, not leftover input.
@@ -2946,8 +2867,8 @@ class Appeal:
         2026-07-19 (Larry's ruling, review item J1): a script
         whose last line is bare `app.main()` reports its exit
         code to the shell.  Usage errors exit 2 (the getopt/
-        argparse convention); a command's nonzero int return is
-        the exit code; success exits 0.  Want the code returned
+        argparse convention); successful processing exits 0 regardless
+        of the returned value. SystemExit explicitly selects a status.  Want the code returned
         instead?  That's run(); raw exceptions, process().  This is the
         one place args defaults to sys.argv[1:] (Larry, 2026-09-17).
         """
@@ -3095,7 +3016,7 @@ class Appeal:
             # its bugs, and the help machinery's sys.exit all print
             # and CONTINUE--quit and ^D are the only doors out.
             try:
-                result = self.process(words).result
+                result = self.process(words)
             except AppealDataError as e:
                 print(f"{sheet.render(style('error', 'error:'))} "
                       f"{e.render(sheet)}")

@@ -9,6 +9,9 @@
 
 ## Quickstart
 
+This README is the older documentation. For the current v1 API and semantics,
+see [README.draft.md](README.draft.md).
+
 ```Python
 import appeal
 
@@ -2540,7 +2543,8 @@ app = appeal.Appeal()
 def greet(name):
     return f'hi, {name}'
 
-processor = app.process(['greet', 'world'])  # one run, inspected
+processor = appeal.Processor(app)  # one run, inspected
+processor(['greet', 'world'])
 assert processor.result == 'hi, world'
 ```
 

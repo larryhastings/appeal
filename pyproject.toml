@@ -51,6 +51,13 @@ test = ['perky', 'tomli', 'flit_core']
 # tests/test_coverage.py::test_no_debris_ships holds the same line: a
 # new tracked file must be classified there or excluded here.
 exclude = [
+    "appeal.handler-experiment.py",     # parsing architecture prototypes
+    "appeal.handler-proposal.md",
+    "appeal.handler2-experiment.py",
+    "appeal.handler2-proposal.md",
+    "appeal.handler-benchmark.py",
+    "appeal_call_state_spec_tests.py",  # standalone design tests
+    "benchmark.py",
     "sample/deploy.py",                 # the Markdown-errors demo (README shows it)
     "appeal.opus.4.6.review.txt",       # review transcripts
     "appeal.opus.4.8.review.txt",

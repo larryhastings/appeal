@@ -614,6 +614,115 @@ default_template = (
 )
 
 
+default_templates = {
+    'help': default_template,
+    'default': '[error:]{.error} {error}\n\nusage: {usage}\n\n# Commands:\n{commands}\n',
+    'usage': '[error:]{.error} {error}\n\nusage: {usage}\n',
+    'error': '[error:]{.error} {error}\n',
+}
+
+
+def render_diagnostic(node, template, error, file):
+    "Render a Markdown template with lazily supplied, already structured data."
+    from big.markdown import (StyledText, Text, Paragraph, MarkdownDocument, layout_document,
+                              split_styles_document, style_document)
+    usage_units = None
+    usage_value = None
+    def usage():
+        nonlocal usage_units, usage_value
+        trailer = getattr(error, 'usage', None)
+        if trailer is not None and not hasattr(trailer, 'units'):
+            return Text(trailer(file) or '')
+        usage_units = trailer.units if trailer is not None else node._head_usage_units()
+        usage_value = StyledText(' '.join(usage_units))
+        return usage_value
+    fields = {
+        'error': lambda: StyledText(message_markup(error.document)),
+        'usage': usage,
+        'commands': lambda: rows_document(
+            [(word, summary, ()) for word, summary in node._listing_entries()],
+            '', 'command').blocks,
+    }
+    document = template_document(template, fields)
+    if not document.blocks:
+        return ''
+    pieces = []
+    for block in document.blocks:
+        # A standalone usage line retains whole-unit wrapping and hanging
+        # indentation. The template supplies its prefix, not the usage data.
+        if (isinstance(block, Paragraph) and usage_value is not None
+                and block.children[-1:] == [usage_value]
+                and all(isinstance(child, Text) for child in block.children[:-1])):
+            prefix = ''.join(child.text for child in block.children[:-1])
+            pieces.append(('usage', prefix, tuple(usage_units)))
+            continue
+        layout = layout_document(split_styles_document(style_document(MarkdownDocument([block]))))
+        if layout:
+            pieces.append(('markdown', layout))
+    if not pieces:
+        return ''
+    return render_baked_help(tuple(pieces), help_margin(node.margin, file),
+                             file=file, stylesheet=node.stylesheet,
+                             plain_stylesheet=node.plain_stylesheet).rstrip('\n')
+
+
+def template_document(template, fields):
+    "Parse Markdown first, then splice fields without reparsing their contents."
+    from string import Formatter
+    from big import markdown
+    formatter = Formatter()
+    resolved = {}
+
+    def pieces(text):
+        try:
+            result = list(formatter.parse(text))
+        except ValueError as error:
+            raise AppealConfigurationError(f'invalid template: {error}') from None
+        for _, name, spec, conversion in result:
+            if name is not None and (name not in fields or spec or conversion):
+                raise AppealConfigurationError(f'invalid template field {name!r}')
+        return result
+
+    def value(name):
+        if name not in resolved:
+            resolved[name] = fields[name]()
+        return resolved[name]
+
+    def substitute(node):
+        if (isinstance(node, markdown.Paragraph) and len(node.children) == 1
+                and isinstance(node.children[0], markdown.Text)):
+            parts = pieces(node.children[0].text)
+            if len(parts) == 1:
+                literal, name, _, _ = parts[0]
+                if not literal and name is not None:
+                    replacement = value(name)
+                    if isinstance(replacement, list):
+                        return replacement
+        if isinstance(node, markdown.Text):
+            output = []
+            for literal, name, _, _ in pieces(node.text):
+                if literal:
+                    output.append(markdown.Text(literal))
+                if name is not None:
+                    replacement = value(name)
+                    if isinstance(replacement, list):
+                        raise AppealConfigurationError(f'{{{name}}} must occupy its own paragraph')
+                    output.append(markdown.Text(replacement) if isinstance(replacement, str)
+                                  else replacement)
+            return output
+        if isinstance(node, markdown.Node):
+            return type(node)(*(substitute(getattr(node, field)) for field in node._fields))
+        if isinstance(node, list):
+            output = []
+            for child in node:
+                replacement = substitute(child)
+                output.extend(replacement if isinstance(replacement, list) else [replacement])
+            return output
+        return node
+
+    return substitute(markdown.parse(template))
+
+
 _TEMPLATE_SECTIONS = ('usage', 'summary', 'doc', 'options',
                       'arguments', 'commands', 'topics')
 

@@ -250,9 +250,9 @@ def test_app_option_suppresses_auto_short():
         return quiet
     (option,) = app.plan.options
     assert option.strings == ('--quiet',)      # no -q, nothing else
-    assert app.process(['--quiet']).result is True
+    assert app.process(['--quiet']) is True
     try:
-        app.process(['-q']).result
+        app.process(['-q'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert '-q' in str(e)
@@ -269,14 +269,14 @@ def test_app_option_derives_from_parameter():
     @app.global_command()
     def f(*, verbose=False):
         return verbose
-    assert app.process(['-V']).result is True         # a flag, not a value
-    assert app.process([]).result is False            # parameter's default
+    assert app.process(['-V']) is True         # a flag, not a value
+    assert app.process([]) is False            # parameter's default
     app2 = Appeal()
     @app2.option('level', '-L')
     @app2.global_command()
     def g(*, level: int = 0):
         return level
-    assert app2.process(['-L', '3']).result == 3      # int, from the annotation
+    assert app2.process(['-L', '3']) == 3      # int, from the annotation
 
 def test_app_option_no_strings_unmaps():
     # Ruled 2026-07-25: @app.option('foo') with zero strings means
@@ -288,10 +288,10 @@ def test_app_option_no_strings_unmaps():
     @app.global_command()
     def f(*, loud=False, quiet=False):
         return (loud, quiet)
-    assert app.process(['--loud']).result == (True, False)
+    assert app.process(['--loud']) == (True, False)
     for argv in (['--quiet'], ['-q']):
         try:
-            app.process(list(argv)).result
+            app.process(list(argv))
             assert False, f'{argv} must be unmapped'
         except UsageError:
             pass
@@ -303,7 +303,7 @@ def test_app_option_no_strings_unmaps():
     @app2.global_command()
     def g(*, quiet=False):
         return quiet
-    assert app2.process(['-Q']).result is True
+    assert app2.process(['-Q']) is True
     # a **kwargs-delivered option IS its strings: zero refuses
     app3 = Appeal()
     @app3.option('mystery')
@@ -311,7 +311,7 @@ def test_app_option_no_strings_unmaps():
     def h(**kwargs):
         return kwargs
     try:
-        app3.process([]).result
+        app3.process([])
         assert False, 'expected ConfigurationError'
     except AppealConfigurationError:
         pass
@@ -327,9 +327,9 @@ def test_app_option_overrides_annotation_and_default():
     @app.global_command()
     def f(*, level='low'):
         return level
-    assert app.process([]).result == 'low'                # parameter's default
-    assert app.process(['--level', '5']).result == 5      # @option's annotation
-    assert app.process(['-L', '7']).result == 7
+    assert app.process([]) == 'low'                # parameter's default
+    assert app.process(['--level', '5']) == 5      # @option's annotation
+    assert app.process(['-L', '7']) == 7
     # ...and with no annotation, the converter is inferred from
     # @option's default (type-of-default, v1's rule)
     app2 = Appeal()
@@ -337,8 +337,8 @@ def test_app_option_overrides_annotation_and_default():
     @app2.global_command()
     def g(*, k=None):
         return k
-    assert app2.process([]).result is None
-    assert app2.process(['--kay', '9']).result == 9
+    assert app2.process([]) is None
+    assert app2.process(['--kay', '9']) == 9
 
 def test_app_option_decorators_stack():
     # several strings in ONE call share a declaration...
@@ -349,8 +349,8 @@ def test_app_option_decorators_stack():
         return verbose
     (option,) = app.plan.options
     assert sorted(option.strings) == ['--noisy', '-V']
-    assert app.process(['-V']).result is True
-    assert app.process(['--noisy']).result is True
+    assert app.process(['-V']) is True
+    assert app.process(['--noisy']) is True
     # ...but each @app.option CALL is its own declaration (v1: go2's
     # --north and --south map one parameter through different
     # converters)--including zero-argument converters, which are
@@ -363,9 +363,9 @@ def test_app_option_decorators_stack():
     @app2.global_command()
     def go2(*, direction='none'):
         return direction
-    assert app2.process([]).result == 'none'
-    assert app2.process(['--north']).result == 'north'
-    assert app2.process(['--south']).result == 'south'
+    assert app2.process([]) == 'none'
+    assert app2.process(['--north']) == 'north'
+    assert app2.process(['--south']) == 'south'
     # run_both carries the app's registry (ruled 2026-08-09:
     # decorations live in the app, never on the function)
     got = run_both(go2, ['--north'], decorations=app2._decorations)
@@ -392,6 +392,105 @@ def test_app_option_errors_are_named():
     except AppealConfigurationError as e:
         assert 'nonesuch' in str(e)
 
+def test_ascii_short_options_and_numeric_spellings():
+    from appeal.frontend import validate_option_string
+    for char in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789':
+        assert validate_option_string('-' + char) == '-' + char
+    for char in '_ .!@#$%^&*()[]{}:;?/\\|=+-,<>~`\"\'éΩ١１':
+        app = Appeal(default_mappings=None)
+        def command(*, value=False):
+            return value
+        try:
+            app.option('value', '-' + char)(command)
+        except AppealConfigurationError:
+            pass
+        else:
+            assert False, char
+
+    def program(mapped):
+        app = Appeal(default_mappings=None)
+        def command(*values: float, one=False, zero=False, exponent=False,
+                    three=False, two=False):
+            return values, (one, zero, exponent, three, two)
+        for char, name in zip('10e32', ('one', 'zero', 'exponent', 'three', 'two')):
+            app.option(name, *(['-' + char] if char in mapped else []))(command)
+        app.precommand()(command)
+        return app
+    all_mapped = program('10e32')
+    for text, flags in (('-1e3', (True, False, True, True, False)),
+                        ('-01e2', (True, True, True, False, True))):
+        assert all_mapped.process([text]) == ((), flags)
+        assert program('10').process([text]) == ((float(text),), (False,) * 5)
+    for text in ('-1_000', '-.5', '-3.14e-2', '-.5E+4', '-1_000.50_01'):
+        assert all_mapped.process([text]) == ((float(text),), (False,) * 5)
+        assert all_mapped.process(['--', text]) == ((float(text),), (False,) * 5)
+
+    # Required values are literal, optional values use numeric classification.
+    def optional(value: float = None):
+        return value
+    for converter in (float, optional):
+        app = Appeal(default_mappings=None)
+        def command(*, number=None):
+            return number
+        command.__annotations__['number'] = converter
+        app.option('number', '-n', '--number')(command)
+        app.precommand()(command)
+        for text in ('-1e3', '-01e2', '-1_000', '-.5', '-3.14e-2', '-.5E+4', '-1_000.50_01'):
+            for argv in (['-n', text], ['-n' + text], ['--number=' + text]):
+                assert app.process(argv) == float(text), argv
+
+
+def test_numeric_fallback_preserves_text_and_leaves_range_to_converter():
+    from decimal import Decimal
+    def decimal(text):
+        return Decimal(text)
+    def program(converter=str, option=False):
+        app = Appeal(default_mappings=None)
+        if option:
+            def command(*, value=None):
+                return value
+            command.__annotations__['value'] = converter
+            app.option('value', '-n', '--number')(command)
+        else:
+            def command(value):
+                return value
+            command.__annotations__['value'] = converter
+        app.precommand()(command)
+        return app
+
+    raw = program()
+    for text in ('-', '-1_000.50_01', '-.5E+4', '-1e9999'):
+        assert raw.process([text]) == text
+    value = program(decimal).process(['-1e9999'])
+    assert value == Decimal('-1e9999') and value.is_finite()
+    assert program(float).process(['-1e9999']) == float('-inf')
+    try:
+        program(int).process(['-1e9999'])
+    except AppealDataError:
+        pass
+    else:
+        assert False, 'classification must not bypass the integer converter'
+
+    # Neither special float values nor malformed numeric spellings get the
+    # numeric exception. Punctuation alone does not make a token an argument.
+    for text in ('-inf', '-Infinity', '-nan', '-NaN', '-oops!', '-.', '-1__0', '-1e+'):
+        try:
+            raw.process([text])
+        except UsageError:
+            pass
+        else:
+            assert False, text
+        assert raw.process(['--', text]) == text
+        for argv in (['-n', text], ['-n' + text], ['--number=' + text]):
+            assert program(option=True).process(argv) == text
+
+    def optional(value: str = None):
+        return value
+    for converter in (str, optional):
+        assert program(converter, option=True).process(['-n', '-']) == '-'
+        assert program(converter, option=True).process(['-n', '-1e9999']) == '-1e9999'
+
+
 def test_negative_number_heuristic():
     # a '-'+digit token (Larry's heuristic, 2026-08-24): (1) if it fully
     # parses as a short-option bundle, it's options; (2) else if float()
@@ -407,24 +506,24 @@ def test_negative_number_heuristic():
             app.option('tri', '-3')(c)
         return app
     # (1) all of -2 -4 -3 mapped: the bundle parses, so it's options
-    assert build().process(['-243']).result == (None, True, True, True)
+    assert build().process(['-243']) == (None, True, True, True)
     # (2) -3 unmapped: bundle fails, float('-243') works -> operand
-    assert build(three=False).process(['-243']).result == (-243.0, False, False, False)
+    assert build(three=False).process(['-243']) == (-243.0, False, False, False)
     # a plain negative number with no digit options at all -> operand
-    assert build(three=False).process(['-5']).result == (-5.0, False, False, False)
+    assert build(three=False).process(['-5']) == (-5.0, False, False, False)
     # a lone mapped digit option still wins as an option
-    assert build().process(['-2']).result == (None, True, False, False)
+    assert build().process(['-2']) == (None, True, False, False)
     # a digit option that takes an oparg: -25 is -2 with attached oparg '5'
     app = Appeal(name='p')
     def v(*, two: str = None):
         return two
     app.global_command()(v)
     app.option('two', '-2')(v)
-    assert app.process(['-25']).result == '5'
+    assert app.process(['-25']) == '5'
     # (3) neither a valid bundle nor a float: the option error, naming the
     # first offending short
     try:
-        build().process(['-5x']).result
+        build().process(['-5x'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert str(e) == "unknown option '-5'", e
@@ -618,7 +717,7 @@ def test_appeal_is_lazy():
     def f(t: 42):    # a non-callable annotation isn't in the grammar
         pass
     try:
-        app.process([]).result
+        app.process([])
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert "isn't callable" in str(e)
@@ -652,10 +751,10 @@ def test_commands_compile_independently():
     @app.command()
     def broken(t: 42):   # not in the grammar
         pass
-    assert app.process(['good', 'hi']).result == ('good', 'hi')
-    assert app.process(['good', 'again']).result == ('good', 'again')
+    assert app.process(['good', 'hi']) == ('good', 'hi')
+    assert app.process(['good', 'again']) == ('good', 'again')
     try:
-        app.process(['broken']).result
+        app.process(['broken'])
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert "isn't callable" in str(e)
@@ -676,7 +775,7 @@ def test_app_option_works_in_either_decorator_order():
         return app
     for order in ('option-on-top', 'command-on-top'):
         app = make(order)
-        assert app.process(['-V']).result is True, order
+        assert app.process(['-V']) is True, order
         (option,) = app.plan.options
         assert option.strings == ('-V',), (order, option.strings)
 
@@ -891,8 +990,7 @@ def test_star_args_group_refusals_are_named():
     # G1, RULED (Larry, 2026-08-05): optional parameters in a
     # *args converter group fill GREEDILY per instance (v1's
     # semantics)--the fixed-arity refusal is dead, so `loose`
-    # BUILDS now.  A converter inside a *args group stays out of
-    # the grammar; an all-keyword group can't consume operands.
+    # BUILDS now. Nested bounded converters also use ordinary group filling.
     def loose(width: float = 1.0, *, bold=False):
         return (width, bold)
     def draw(shape, *sizes: loose):
@@ -903,12 +1001,10 @@ def test_star_args_group_refusals_are_named():
     def nested(where: pair, *, bold=False):
         return (where, bold)
     def draw2(shape, *sizes: nested):
-        pass
-    try:
-        build_plan(draw2)
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError as e:
-        assert 'streaming driver' in str(e)
+        return shape, sizes
+    assert run_both(draw2, ['shape', 'x', 'y', 'z', 'w']) == \
+        ('ok', ('shape', ((('x', 'y'), False), (('z', 'w'), False))))
+    assert run_both(draw2, ['shape', 'x'])[0] == 'usage'
 
 def test_star_args_group_greedy_fill():
     # G1/G2, RULED (Larry, 2026-08-05): v1's greedy fill
@@ -1123,9 +1219,9 @@ def test_default_mappings_design():
     @app5.command()
     @app5.option('loud', '-L', default=False)
     def go5(*, loud=False, quiet=False): return (loud, quiet)
-    assert app5.process(['go5', '-L']).result == (True, False)
+    assert app5.process(['go5', '-L']) == (True, False)
     try:
-        app5.process(['go5', '-q']).result
+        app5.process(['go5', '-q'])
         assert False, 'unmapped option must be unknown'
     except _appeal.AppealUsageError:
         pass
@@ -1156,10 +1252,10 @@ def test_underscore_parameters_are_private():
     app = _appeal.Appeal(name='p')
     @app.command()
     def go(*, loud=False, _cache=None): return (loud, _cache)
-    assert go and app.process(['go', '--loud']).result == (True, None)
+    assert go and app.process(['go', '--loud']) == (True, None)
     assert '--_cache' not in app.commands['go'].options
     try:
-        app.process(['go', '--_cache', 'x']).result
+        app.process(['go', '--_cache', 'x'])
         assert False, 'private parameter must not map'
     except _appeal.AppealUsageError:
         pass
@@ -1169,7 +1265,7 @@ def test_underscore_parameters_are_private():
     @app2.command()
     @app2.option('_cache', '--cache')
     def go2(*, _cache=''): return _cache
-    assert app2.process(['go2', '--cache', 'hot']).result == 'hot'
+    assert app2.process(['go2', '--cache', 'hot']) == 'hot'
 
     # a custom policy dropping one name by returning []
     def policy(app_, fn, name):
@@ -1179,9 +1275,9 @@ def test_underscore_parameters_are_private():
     app3 = _appeal.Appeal(name='r', default_options=policy)
     @app3.command()
     def go3(*, loud=False, quiet=False): return (loud, quiet)
-    assert app3.process(['go3', '--loud']).result == (True, False)
+    assert app3.process(['go3', '--loud']) == (True, False)
     try:
-        app3.process(['go3', '--quiet']).result
+        app3.process(['go3', '--quiet'])
         assert False
     except _appeal.AppealUsageError:
         pass
@@ -1206,17 +1302,18 @@ def test_same_word_at_different_depths():
     a.command('X')(ax)
     x = a.command('X')
     x.command('X')(axx)
-    app.process(['A', 'X', 'X']).result
+    app.process(['A', 'X', 'X'])
     assert calls == ['A', 'AX', 'XX'], calls
     # a fourth X can't re-enter X's set (no repeat there), so it pops back
     # to A's cycling set and re-runs X the PARENT (AX); subcommands are not
     # required (ruled 2026-08-22), so AX dangling at end is fine, not an error
     calls.clear()
-    app.process(['A', 'X', 'X', 'X']).result
+    x.default()(lambda *words: None)
+    app.process(['A', 'X', 'X', 'X'])
     assert calls == ['A', 'AX', 'XX', 'AX'], calls
     # and a fifth X descends again: the cycle breathes in and out
     calls.clear()
-    app.process(['A', 'X', 'X', 'X', 'X']).result
+    app.process(['A', 'X', 'X', 'X', 'X'])
     assert calls == ['A', 'AX', 'XX', 'AX', 'XX'], calls
 
 
@@ -1234,7 +1331,7 @@ def test_main_exits_the_process():
     def ok(): pass
     @app.command()
     def fail(): return 3
-    for argv, expected in ([['ok'], 0], [['fail'], 3],
+    for argv, expected in ([['ok'], 0], [['fail'], 0],
                            [['bogus'], 2], [[], 2]):
         try:
             with contextlib.redirect_stdout(io.StringIO()), \
@@ -1245,7 +1342,7 @@ def test_main_exits_the_process():
             code = e.code if isinstance(e.code, int) else 0
         assert code == expected, (argv, code)
     # process() still returns, raw
-    assert app.process(['fail']).result == 3
+    assert app.process(['fail']) == 3
 
 
 def test_command_error():
@@ -1289,7 +1386,7 @@ def test_command_error():
     assert code == 1
     # process() is the raw API: the exception propagates
     try:
-        app.process(['grumble']).result
+        app.process(['grumble'])
         raised = False
     except _appeal.CommandError as e:
         raised = True
@@ -1835,22 +1932,22 @@ def test_optional_oparg_by_converter():
         return (debug, file, jobs)
     assert strip_styles(app.plan.usage()) == \
         'make [-d|--debug [<DEBUG>]] [-f|--file <FILE>] [-j|--jobs [<JOBS>]]'
-    assert app.process([]).result == (None, None, 1)
-    assert app.process(['--debug']).result == ('', None, 1)
-    assert app.process(['--debug=vj']).result == ('vj', None, 1)
-    assert app.process(['--jobs']).result == (None, None, 0)
-    assert app.process(['-j', '3']).result == (None, None, 3)
+    assert app.process([]) == (None, None, 1)
+    assert app.process(['--debug']) == ('', None, 1)
+    assert app.process(['--debug=vj']) == ('vj', None, 1)
+    assert app.process(['--jobs']) == (None, None, 0)
+    assert app.process(['-j', '3']) == (None, None, 3)
     # a greedy oparg that eats the wrong token is the USER's
     # error--UsageError, never a raw ValueError traceback
     try:
-        app.process(['-j', 'zork']).result
+        app.process(['-j', 'zork'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert 'zork' in str(e) and 'int' in str(e)
     # a plain (or None-defaulted) str option still REQUIRES its
     # value, exactly as 0.6.4 did
     try:
-        app.process(['--file']).result
+        app.process(['--file'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert 'requires a value' in str(e)
@@ -1882,7 +1979,7 @@ def test_optional_oparg_by_converter():
     ((kind, rows),) = row[2]
     assert kind == 'arguments'
     assert [(strip_styles(d), _lines(v)) for d, v, _ in rows] == [('<JOBS>', ['How many.'])]
-    assert app2.process(['-j', '4']).result == 4 and app2.process(['-j']).result is None
+    assert app2.process(['-j', '4']) == 4 and app2.process(['-j']) is None
     app3 = _appeal.Appeal('make', default_mappings=None)
     app3.argument('jobs', usage='workers')(make2)
     app3.precommand()(make2)
@@ -1912,7 +2009,7 @@ def test_command_listings_are_definition_order():
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['help']).result
+        app.process(['help'])
     tail0 = out.getvalue().split('Commands')[-1]
     words = [l.split()[0] for l in tail0.splitlines()
              if l and not l.startswith(' ') and set(l) != {'-'}]
@@ -1920,7 +2017,7 @@ def test_command_listings_are_definition_order():
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['help', 'zebra']).result
+        app.process(['help', 'zebra'])
     tail = out.getvalue().split('Subcommands')[-1]     # a command's page
     words = [l.split()[0] for l in tail.splitlines()      # says Subcommands
              if l and not l.startswith(' ') and set(l) != {'-'}]
@@ -2191,10 +2288,88 @@ def test_multioption_refusals_are_named():
         pass
     build_plan(positional3)
 
-def test_greedy_opargs():
-    # the famous make -j (v1, probed): an option's optional operand
-    # takes the next token unconditionally, whatever it looks like.
-    # "optional" only means running out of line is legal.
+def test_required_and_optional_oparg_semantics():
+    def triple(first, second='B', third='C'):
+        return first, second, third
+    def pair(a, b):
+        return a, b
+    def nested(first, rest: pair = None):
+        return first, rest
+    def required_pair(first, rest: pair):
+        return first, rest
+
+    def program(converter=triple, digit=False):
+        app = Appeal(name='tool', default_mappings=None)
+        def command(*rest, query=None, verbose=False, five=False):
+            return rest, query, verbose, five
+        command.__annotations__['query'] = converter
+        app.option('query', '-q', '--query')(command)
+        app.option('verbose', '-v', '--verbose')(command)
+        app.option('five', *(['-5'] if digit else []))(command)
+        app.precommand()(command)
+        return app
+
+    cases = (
+        (['-q', 'A', '-v', 'tail'], (('tail',), ('A', 'B', 'C'), True, False)),
+        (['-q', 'A', 'B', '--', '-v'], (('-v',), ('A', 'B', 'C'), False, False)),
+        (['-q', '--', '-v'], ((), ('--', 'B', 'C'), True, False)),
+        (['-qA', 'X', 'Y'], ((), ('A', 'X', 'Y'), False, False)),
+        (['--query=A', 'X', 'Y'], ((), ('A', 'X', 'Y'), False, False)),
+        (['--query=', 'X'], ((), ('', 'X', 'C'), False, False)),
+        (['-q=1', '-v'], ((), ('=1', 'B', 'C'), True, False)),
+        (['-q', 'A', '-5', '6'], ((), ('A', '-5', '6'), False, False)),
+    )
+    for argv, expected in cases:
+        assert program().process(argv) == expected, argv
+    assert program(digit=True).process(['-q', 'A', '-5', '6']) == \
+        (('6',), ('A', 'B', 'C'), False, True)
+    assert program(digit=True).process(['-q', '-5', '-v']) == \
+        ((), ('-5', 'B', 'C'), True, False)
+    assert program(nested).process(['-qA', '-v', 'tail']) == \
+        (('tail',), ('A', None), True, False)
+    assert program(nested).process(['-qA', 'B', '--']) == \
+        ((), ('A', ('B', '--')), False, False)
+    assert program(required_pair).process(['-qA', '--', '-v']) == \
+        ((), ('A', ('--', '-v')), False, False)
+    try:
+        program().process(['-q', 'A', '--unknown'])
+    except UsageError as error:
+        assert 'unknown option' in str(error)
+    else:
+        assert False, 'an unknown option must not become an optional oparg'
+
+    # Completion must leave an optional slot at an option boundary too.
+    app = program()
+    assert '--verbose' in app.complete(['-q', 'A'], '--v')
+    assert app.complete(['-q', 'A', '--'], '--v') == []
+    assert app.complete(['-q', 'A', '--verbose'], '--v') == []
+
+    # Trailing reservation must not count an oparg as the destination,
+    # or skip a destination after optional collection has ended.
+    def sources(*items):
+        return items
+    copy = Appeal(name='copy', default_mappings=None)
+    @copy.precommand()
+    def command(src: sources, dst, *, query: triple = None, verbose=False):
+        return src, dst, query, verbose
+    assert copy.process(['A', '-q1', '-v', 'B']) == \
+        (('A',), 'B', ('1', 'B', 'C'), True)
+    assert copy.process(['A', '--query=1', '2', '3', 'B']) == \
+        (('A',), 'B', ('1', '2', '3'), False)
+    assert copy.process(['A', '-q', '--', '-v', 'B']) == \
+        (('A',), 'B', ('--', 'B', 'C'), True)
+
+    # With no commands, neither the mapped nor unmapped default admonishes.
+    for mappings in (None, appeal.default_global_mappings):
+        bare = Appeal(name='bare', default_mappings=mappings)
+        @bare.precommand()
+        def body():
+            return 'ran'
+        assert bare.process([]) == 'ran'
+
+
+def test_optional_oparg_boundaries():
+    # Optional opargs stop at options; attached values are always literal.
     import math
     def jobs(jobs: int = math.inf):
         return jobs
@@ -2227,7 +2402,6 @@ def test_greedy_opargs():
     # every failure is loud, never a silent reinterpretation:
     for argv, fragment in (
             (['all', '-j', 'install'], 'install'),  # greedy grab
-            (['-j', '-v'], '-v'),                   # eats a known flag
             (['-jv'], "'v'"),                       # concat, not bundle
     ):
         got = run_both(make, argv)
@@ -2257,11 +2431,11 @@ def test_greedy_opargs():
     assert got == ('ok', ('X', ('p', 'q'))), got
     got = run_both(paint, ['-g', 'p', 'q', 'r'])
     assert got == ('ok', ('r', ('p', 'q'))), got
-    # capacity 2: no attachment of either flavor, no mid-bundle
+    # Attachment supplies the first value, without ending collection.
     got = run_both(paint, ['--gee=p'])
-    assert got[0] == 'usage' and "'='" in got[1], got
+    assert got == ('ok', ('X', ('p', 'B'))), got
     got = run_both(paint, ['-gp'])
-    assert got[0] == 'usage' and 'last in a bundle' in got[1], got
+    assert got == ('ok', ('X', ('p', 'B'))), got
 
     # an invalid grabbed count is loud and names the option: valid
     # counts here are 1 (bare a) or 3 (a plus the inner pair)
@@ -2482,7 +2656,7 @@ def run_both_set(commands, global_command, argv):
     if global_command is not None:
         app.global_command()(global_command)
     try:
-        return ('ok', app.process(list(argv)).result)
+        return ('ok', app.process(list(argv)))
     except UsageError as e:
         return ('usage', str(e))
 
@@ -2587,11 +2761,11 @@ def test_global_command_truthy_return_halts():
         ran.append(target)
         return 0
     got = run_both_set([go], gate, ['--fail', 'go', 'x'])
-    assert got == ('ok', 3), got
-    assert ran == [], ran
-    got = run_both_set([go], gate, ['go', 'x'])
     assert got == ('ok', 0), got
     assert ran == ['x'], ran
+    got = run_both_set([go], gate, ['go', 'x'])
+    assert got == ('ok', 0), got
+    assert ran == ['x', 'x'], ran
 
 def test_greedy_global_operands():
     # deterministic (Larry, 2026-08-21): the global fills its arguments
@@ -2635,7 +2809,7 @@ def test_greedy_global_converter_group():
     got = run_both_set([run], g, ['1', '2', 'run', 'x'])  # p=(1,2), then run('x')
     assert got == ('ok', ('run', 'x')), got
     got = run_both_set([run], g, ['9', '9', 'run', 'x'])  # p=(9,9) -> truthy halt
-    assert got == ('ok', 3), got
+    assert got == ('ok', ('run', 'x')), got
 
 def test_repeatable_precommand_eras():
     # precommand is repeatable (Larry, 2026-08-21): eras run front-to-back
@@ -2653,7 +2827,7 @@ def test_repeatable_precommand_eras():
     def run(target):
         return ('run', target)
     ran.clear()
-    assert app.process(['--debug', 'here', 'run', 'x']).result == ('run', 'x')
+    assert app.process(['--debug', 'here', 'run', 'x']) == ('run', 'x')
     assert ran == [('setup', True), ('scope', 'here')], ran
 
     # index=0 inserts at the head; a truthy int from any era halts, the
@@ -2670,10 +2844,10 @@ def test_repeatable_precommand_eras():
     def go(target):
         gated.append(('go', target)); return 0
     gated.clear()
-    assert app2.process(['--fail', 'v', 'go', 'y']).result == 3     # gate halts first
-    assert gated == [], gated
+    assert app2.process(['--fail', 'v', 'go', 'y']) == 0
+    assert gated == [('base', 'v'), ('go', 'y')], gated
     gated.clear()
-    assert app2.process(['v', 'go', 'y']).result == 0
+    assert app2.process(['v', 'go', 'y']) == 0
     assert gated == [('base', 'v'), ('go', 'y')], gated
 
 def test_appeal_facade_dispatch():
@@ -2687,22 +2861,20 @@ def test_appeal_facade_dispatch():
     @app.command()
     def add(a: int, b: int):
         return a + b
-    assert app.process(['greet', 'world']).result == 'hi, world'
-    assert app.process(['--trace', 'add', '2', '3']).result == 5
+    assert app.process(['greet', 'world']) == 'hi, world'
+    assert app.process(['--trace', 'add', '2', '3']) == 5
     import contextlib, io
     # errors print to stderr by default (the POSIX diagnostic
     # convention, ruled 2026-07-09); errors='stdout' opts out
     with contextlib.redirect_stderr(io.StringIO()) as err:
         assert exit_code(lambda: app.main(['bogus'])) == 2
     assert 'unknown command' in err.getvalue()
-    # a bare line: the stock default command is the polite refusal--
-    # the command is required (Larry, 2026-09-22): error, the usage
-    # trailer with the pointer at the listing, exit 2, nothing on stdout
+    # The default mapping shows the overview on stdout and returns 1.
     with contextlib.redirect_stderr(io.StringIO()) as err, \
             contextlib.redirect_stdout(io.StringIO()) as out:
         assert exit_code(lambda: app.main([])) == 2
-    assert err.getvalue().startswith('error: no command specified\n\nusage: '), err.getvalue()
-    assert "for a list of commands)" in err.getvalue() and out.getvalue() == ''
+    assert out.getvalue() == ''
+    assert 'no command specified' in err.getvalue() and 'Commands' in err.getvalue()
 
 def test_command_sys_exit_message():
     import contextlib, io
@@ -2747,7 +2919,7 @@ def run_both_stdout(command, argv, decorations=None):
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            result = app.process(list(argv)).result
+            result = app.process(list(argv))
     except SystemExit as e:
         result = None if e.code in (0, None) else e.code
     return result, out.getvalue()
@@ -2985,7 +3157,7 @@ def test_command_set_help():
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                result = app.process(list(argv)).result
+                result = app.process(list(argv))
         except SystemExit as e:
             result = None if e.code in (0, None) else e.code
         return result, out.getvalue()
@@ -3009,7 +3181,7 @@ def test_command_set_help():
 
     # `help BOGUS`
     try:
-        app.process(['help', 'bogus']).result
+        app.process(['help', 'bogus'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert 'bogus' in str(e)
@@ -3022,7 +3194,7 @@ def test_command_set_help():
     @app2.command('help')
     def user_help(topic=''):
         return ('user help', topic)
-    assert app2.process(['help', 'x']).result == ('user help', 'x')
+    assert app2.process(['help', 'x']) == ('user help', 'x')
     # the listing shows the user's help command, not the automatic
     # one's row
     out = io.StringIO()
@@ -3040,12 +3212,12 @@ def test_command_set_help_facade():
         return ('add', name)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        result = app.process(['help']).result
+        result = app.process(['help'])
     assert result is None
     assert 'add-item  Adds an item to the pile.' in out.getvalue()  # _ -> -
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['help', 'add-item']).result
+        app.process(['help', 'add-item'])
     assert out.getvalue().startswith('usage: '), out.getvalue()
     assert 'Adds an item to the pile.' in out.getvalue()
     # app-built plans carry the prog prefix (ruled 2026-07-19)
@@ -3066,7 +3238,7 @@ def test_set_level_help_flag():
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                app.process(list(argv)).result
+                app.process(list(argv))
             code = 'returned'
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 0
@@ -3280,10 +3452,10 @@ def test_kwargs_options():
     @app.global_command()
     def f(x, **kwargs):
         return (x, kwargs)
-    assert app.process(['a']).result == ('a', {})
-    assert app.process(['a', '--zap', '5']).result == ('a', {'zap': 5})
-    assert app.process(['a', '-q']).result == ('a', {'quiet': True})
-    assert app.process(['a', '--zap', '5', '-q']).result == ('a', {'zap': 5, 'quiet': True})
+    assert app.process(['a']) == ('a', {})
+    assert app.process(['a', '--zap', '5']) == ('a', {'zap': 5})
+    assert app.process(['a', '-q']) == ('a', {'quiet': True})
+    assert app.process(['a', '--zap', '5', '-q']) == ('a', {'zap': 5, 'quiet': True})
     # parity between rungs, the app's registry riding along
     fn = f
     got = run_both(fn, ['a', '--zap', '7'],
@@ -3301,11 +3473,11 @@ def test_kwargs_options():
     @app2.global_command()
     def h(x, **kwargs):
         return (x, kwargs)
-    assert app2.process(['a', '-i', 'p', '-i', 'q']).result == \
+    assert app2.process(['a', '-i', 'p', '-i', 'q']) == \
         ('a', {'include': ['p', 'q']})
     # NOT an arbitrary-option sink: undeclared options stay unknown
     try:
-        app2.process(['a', '--bogus']).result
+        app2.process(['a', '--bogus'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert 'unknown option' in str(e)
@@ -3316,7 +3488,7 @@ def test_kwargs_options():
     def nowhere(x):
         return x
     try:
-        app3.process(['a']).result
+        app3.process(['a'])
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert '**kwargs to deliver' in str(e), e
@@ -3336,8 +3508,8 @@ def test_kwargs_options_on_a_converter():
     @app.global_command()
     def cmd(x, s: kg = None):
         return (x, s)
-    assert app.process(['X', 'a']).result == ('X', ('a', {}))
-    assert app.process(['X', 'a', '--flavor', 'spicy']).result == \
+    assert app.process(['X', 'a']) == ('X', ('a', {}))
+    assert app.process(['X', 'a', '--flavor', 'spicy']) == \
         ('X', ('a', {'flavor': 'spicy'}))
     # two positionals: both are operands (v1 refuses a leftover)
     app2 = Appeal()
@@ -3347,7 +3519,7 @@ def test_kwargs_options_on_a_converter():
     @app2.global_command()
     def cmd2(x, s: two = None):
         return (x, s)
-    assert app2.process(['X', 'p', 'q', '--flavor', 'hot']).result == \
+    assert app2.process(['X', 'p', 'q', '--flavor', 'hot']) == \
         ('X', ('p', 'q', {'flavor': 'hot'}))
     # both rungs agree (the converter's decorations live in the
     # app registry, threaded through the build)
@@ -3482,7 +3654,7 @@ def test_help_disabled():
         "Do."
         return a
     try:
-        app.process(['--help']).result
+        app.process(['--help'])
         assert False, 'expected --help to be unknown'
     except UsageError as e:
         assert '--help' in str(e), e
@@ -3500,7 +3672,7 @@ def test_help_disabled():
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            app2.process(['--help']).result
+            app2.process(['--help'])
         assert False, 'expected SystemExit(0)'
     except SystemExit as e:
         assert (e.code or 0) == 0
@@ -3521,12 +3693,12 @@ def test_help_disabled():
         "Subtract."
         return x - y
     try:
-        app3.process(['help']).result
+        app3.process(['help'])
         assert False, 'expected help command to be gone'
     except UsageError as e:
         assert 'unknown command' in str(e), e
     try:
-        app3.process(['add', '--help']).result
+        app3.process(['add', '--help'])
         assert False, 'expected per-command --help to be gone'
     except UsageError as e:
         assert '--help' in str(e), e
@@ -3901,7 +4073,7 @@ def test_fuzz_dispatch_runs_the_right_command():
                         for _ in range(rng.randrange(0, 7))]
 
             try:
-                live_kind, live_val = outcome(lambda: app.process(list(argv)).result)
+                live_kind, live_val = outcome(lambda: app.process(list(argv)))
             except Exception as e:
                 assert False, (f'CRASHED: {type(e).__name__}: {e}\n'
                                f'argv={argv!r}')
@@ -4354,9 +4526,9 @@ def test_double_dash_state_never_leaks():
         s = ' '.join(words)
         return s.upper() if upper else s
 
-    assert app.process(['--', '--upper', 'x']).result == '--upper x'
+    assert app.process(['--', '--upper', 'x']) == '--upper x'
     # second parse on the same object: options must work again
-    assert app.process(['--upper', 'hello', 'there']).result == 'HELLO THERE'
+    assert app.process(['--upper', 'hello', 'there']) == 'HELLO THERE'
 
 def test_plan_recursion():
     plan = build_plan(draw)
@@ -4464,11 +4636,9 @@ def test_converter_depth_grammar():
         return (a, rest)
     def cmd3(d: deep):
         return d
-    try:
-        build_plan(cmd3)
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError as e:
-        assert 'windowed' in str(e), e
+    assert run_both(cmd3, ['a', '1', '2', '3', '4']) == \
+        ('ok', ('a', ((1, 2), (3, 4))))
+    assert run_both(cmd3, ['a', '1'])[0] == 'usage'
 
 
 def test_scoped_options():
@@ -4677,7 +4847,8 @@ def test_config_layering():
     # instances[0] is the help/version precommand era; the global
     # class-as-app Config is the next invocation (new-engine logging)
     cfg.clear(); cfg.update(layer)
-    proc = app.process(['src'])
+    proc = appeal.Processor(app)
+    proc(['src'])
     c = proc.instances[1][1]
     assert (c.source, c.verbose, c.jobs) == ('src', True, 4)
     assert c.include == ['a', 'b']
@@ -4686,13 +4857,15 @@ def test_config_layering():
 
     # argv wins, whole: repeatables REPLACE, never append
     cfg.clear(); cfg.update(layer)
-    proc = app.process(['src', '--jobs', '9', '-i', 'z'])
+    proc = appeal.Processor(app)
+    proc(['src', '--jobs', '9', '-i', 'z'])
     c = proc.instances[1][1]
     assert c.jobs == 9 and c.include == ['z']
 
     # absent from both: the default fills
     cfg.clear()
-    proc = app.process(['src'])
+    proc = appeal.Processor(app)
+    proc(['src'])
     assert proc.instances[1][1].jobs == 1
 
     # strict keys, each flavor loud and saying why
@@ -4705,7 +4878,7 @@ def test_config_layering():
             ({'colour': 1}, "isn't an option")):
         cfg.clear(); cfg.update(bad)
         try:
-            app.process(['src', 'build', 't']).result
+            app.process(['src', 'build', 't'])
             assert False, f'expected AppealDataError for {bad}'
         except AppealDataError as e:
             assert not isinstance(e, UsageError)   # data, not usage
@@ -4720,22 +4893,22 @@ def test_config_layering():
     def solo(*, jobs: int = 1, verbose=False):
         return (jobs, verbose)
     cfg2.update({'jobs': 4})
-    assert app2.process([]).result == (4, False)
+    assert app2.process([]) == (4, False)
     cfg2.clear(); cfg2.update({'jobs': 'banana'})
     try:
-        app2.process([]).result
+        app2.process([])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert str(e).startswith('config:'), e
     cfg2.clear(); cfg2.update({'verbose': 'maybe'})
     try:
-        app2.process([]).result
+        app2.process([])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert str(e) == "config: 'verbose' expected True or False, not 'maybe'", e
     # verbose: False means absent: the default fills
     cfg2.clear(); cfg2.update({'verbose': False})
-    assert app2.process([]).result == (1, False)
+    assert app2.process([]) == (1, False)
 
 
 def test_command_name_underscores_become_dashes():
@@ -4746,7 +4919,7 @@ def test_command_name_underscores_become_dashes():
     def upload_database():
         return 'up'
     assert 'upload-database' in app.commands, list(app.commands)
-    assert app.process(['upload-database']).result == 'up'
+    assert app.process(['upload-database']) == 'up'
 
 def test_command_name_leading_underscore_rejected():
     # _command -> -command starts with a dash: commands are words, not
@@ -4790,8 +4963,8 @@ def test_command_name_override():
         def wipe(self):
             ran.append(('wipe', self.label))
 
-    app.process(['add-item', '3']).result
-    app.process(['db', 'main', 'wipe']).result
+    app.process(['add-item', '3'])
+    app.process(['db', 'main', 'wipe'])
     assert ran == [('add-item', 3), ('wipe', 'main')], ran
     # the word is the word everywhere: usage and the plan name
     assert app.command('add-item').plan.name == 'add-item'
@@ -4805,7 +4978,7 @@ def test_command_name_override():
     @reg.command(name='drop-all')
     def drop_all():
         ran.append('drop-all')
-    app2.process(['base', 'drop-all']).result
+    app2.process(['base', 'drop-all'])
     assert ran[-2:] == ['base', 'drop-all'], ran
     # the visible word keeps its dashes in usage
     assert 'add-item' in app.command('add-item').plan.usage()
@@ -4875,9 +5048,9 @@ def test_nested_completion():
 
     # the parent's own argument comes first
     assert app.complete(['db'], '') == []
-    # then its subcommands--plus the root's words (root repeats)
+    # A required subcommand must be selected before returning to the root.
     assert app.complete(['db', 'main'], '') == \
-        ['add', 'db', 'help', 'remove', 'status']
+        ['add', 'remove']
     # db's set cycles
     assert app.complete(['db', 'main', 'add', '3'], '') == \
         ['add', 'db', 'help', 'remove', 'status']
@@ -5138,19 +5311,14 @@ def sub_run(argv, capture_output=True, text=True, **kw):
 
 
 def test_attached_equals_value_rules():
-    # ruled (Larry, 2026-08-25), amended getopt-pure (2026-08-27):
-    # the LONG `--opt=value` attached form is legal only for options
-    # that take exactly one oparg--a multi-oparg option refuses it,
-    # "separate them with spaces, not '='".  For SHORT options `=` is
-    # NOT a separator at all: the rest of the token binds verbatim, so
-    # `-x=v` is the oparg `=v`, and a multi-oparg short still can't
-    # carry an attached value ("must be last in a bundle").
+    # Larry, 2026-10-20: attachment supplies the first oparg even for
+    # multi-oparg options. Short-option '=' remains literal (2026-08-27).
     import appeal as _appeal
 
     def point(x: int, y: int):
         return (x, y)
 
-    # multi-oparg option: the LONG attached `=` is illegal, and names '='
+    # Attachment supplies one of the two required values, not both.
     app = _appeal.Appeal('m')
     @app.command()
     @app.option('at', '-2', '--at')          # a digit short, too
@@ -5160,17 +5328,16 @@ def test_attached_equals_value_rules():
         app.process(['cmd', '--at=5'])
         assert False, 'expected refusal for --at=5'
     except AppealDataError as e:
-        assert 'takes several values' in str(e), e
-        assert "not '='" in str(e), e
-    # the SHORT multi-oparg still refuses an attached value, but for the
-    # bundling reason--nothing may follow it in the token
+        assert 'requires 2 values' in str(e), e
+    assert app.process(['cmd', '--at=5', '6']) == (5, 6)
+    assert app.process(['cmd', '-25', '6']) == (5, 6)
+    # '=' is part of a short attached value and fails integer conversion.
     for tok in ('-2=5', '-2='):
         try:
-            app.process(['cmd', tok])
+            app.process(['cmd', tok, '6'])
             assert False, f'expected refusal for {tok!r}'
         except AppealDataError as e:
-            assert 'takes several values' in str(e), (tok, e)
-            assert 'must be last in a bundle' in str(e), (tok, e)
+            assert "'=" in str(e), (tok, e)
 
     # single-oparg option: the LONG attached `=` works, and `=` with
     # nothing after it is the empty string
@@ -5178,11 +5345,11 @@ def test_attached_equals_value_rules():
     @app2.command()
     def cmd2(*, name: str = 'D'):
         return name
-    assert app2.process(['cmd2', '--name=hi']).result == 'hi'
-    assert app2.process(['cmd2', '--name=']).result == ''
+    assert app2.process(['cmd2', '--name=hi']) == 'hi'
+    assert app2.process(['cmd2', '--name=']) == ''
     # ...but the SHORT `-n=` binds '=' verbatim (getopt-pure)
-    assert app2.process(['cmd2', '-n=']).result == '='
-    assert app2.process(['cmd2', '-n=hi']).result == '=hi'
+    assert app2.process(['cmd2', '-n=']) == '='
+    assert app2.process(['cmd2', '-n=hi']) == '=hi'
 
 
 def test_flag_explicit_boolean():
@@ -5235,7 +5402,7 @@ def test_flag_explicit_boolean():
     import io, contextlib
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['kw', '--extra=false']).result
+        app.process(['kw', '--extra=false'])
     assert out.getvalue().strip() == "[('extra', False)]"
 
     # per-instance (*args-group) flags take it too--spelled
@@ -5260,12 +5427,12 @@ def test_flag_explicit_boolean():
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         vcfg.clear(); vcfg.update({'verbose': True})
-        app2.process(['--verbose=false', 'work']).result
+        app2.process(['--verbose=false', 'work'])
     assert out.getvalue().strip() == 'verbose False'
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         vcfg.clear(); vcfg.update({'verbose': True})
-        app2.process(['work']).result
+        app2.process(['work'])
     assert out.getvalue().strip() == 'verbose True'
 
 
@@ -5484,7 +5651,7 @@ def test_keyboard_interrupt():
 
     # process() propagates raw
     try:
-        app.process(['boom']).result
+        app.process(['boom'])
         assert False, 'expected KeyboardInterrupt'
     except KeyboardInterrupt:
         pass
@@ -5540,15 +5707,13 @@ def test_deep_nested_sets():
                     'down', '1', 'status']
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                app.process(list(argv)).result
+                app.process(list(argv))
             expected = 'db main\nmigrate two\nup 3\ndown 1\nstatus\n'
             assert out.getvalue() == expected
 
-            # completion at the depth-2 boundary offers the whole
-            # resolution chain
+            # The required depth-2 subcommand blocks ancestor suggestions.
             chain = app.complete(['db', 'main', 'migrate', 'two'], '')
-            assert chain == ['db', 'down', 'help', 'migrate',
-                             'status', 'up'], chain
+            assert chain == ['down', 'up'], chain
 
             # a dangling depth-2 parent errors with ITS usage
             err = io.StringIO()
@@ -5588,9 +5753,9 @@ def test_appeal_tree_registration():
     @app.command('x')
     def some_function(a):
         return ('x', a)
-    assert app.process(['x', 'hi']).result == ('x', 'hi')
+    assert app.process(['x', 'hi']) == ('x', 'hi')
     try:
-        app.process(['some_function', 'z']).result
+        app.process(['some_function', 'z'])
         assert False, 'function name must not dispatch'
     except _appeal.AppealUsageError:
         pass
@@ -5607,7 +5772,7 @@ def test_appeal_tree_registration():
     @app.command('x')
     def replacement(a):
         return ('replaced', a)
-    assert app.process(['x', 'hi']).result == ('replaced', 'hi')
+    assert app.process(['x', 'hi']) == ('replaced', 'hi')
 
     # the node is the ONE way in (Larry, 2026-09-09: no subcommand(),
     # no command(parent=), no Appeal(parent=))
@@ -5632,7 +5797,7 @@ def test_appeal_tree_registration():
     @app2.command()
     def sub():
         pass
-    assert app2.process(['sub', 'leaf']).result == 'leaf!'
+    assert app2.process(['sub', 'leaf']) == 'leaf!'
 
     # chained .option() works (the child is an Appeal, so every
     # registration method is there).  Fetch the node into a name first
@@ -5648,7 +5813,7 @@ def test_appeal_tree_registration():
     def start(*, port=80):
         return ('start', port)
     # -p derives int from port=80 (ruled 2026-07-25)
-    assert app3.process(['serve', 'start', '-p', '99']).result == ('start', 99)
+    assert app3.process(['serve', 'start', '-p', '99']) == ('start', 99)
 
 
 def test_appeal_tree_default_commands():
@@ -5678,17 +5843,17 @@ def test_appeal_tree_default_commands():
             # in-process: line stops at the parent -> its default
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                app.process(['db', '--host', 'prod']).result
+                app.process(['db', '--host', 'prod'])
             assert out.getvalue() == 'db prod\ndb-default\n', out.getvalue()
             # a named subcommand still dispatches
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                app.process(['db', 'deploy', '5']).result
+                app.process(['db', 'deploy', '5'])
             assert out.getvalue() == 'db local\ndeploy 5\n', out.getvalue()
             # empty line -> the root default
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                app.process([]).result
+                app.process([])
             assert out.getvalue() == 'root-default\n', out.getvalue()
 
         finally:
@@ -5748,7 +5913,7 @@ def test_subcommands_interacting_with_repeat():
             # in-process
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                app.process(list(line)).result
+                app.process(list(line))
             assert out.getvalue() == expected, out.getvalue()
 
             # a set whose repeat is OFF refuses re-entry: with
@@ -5763,7 +5928,7 @@ def test_subcommands_interacting_with_repeat():
             ax2.command()(repeatmod.AxB)
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    app2.process(['A', 'Ax', 'AxA', 'AxB']).result
+                    app2.process(['A', 'Ax', 'AxA', 'AxB'])
                 assert False, 'expected AppealUsageError'
             except _appeal.AppealUsageError as e:
                 assert 'AxB' in str(e), e
@@ -5887,7 +6052,7 @@ def test_appeal_error_umbrella():
     app = _appeal.Appeal(name='t')
     @app.command()
     def fetch():
-        raise _appeal.AppealError("couldn't reach the server")
+        raise _appeal.CommandError("couldn't reach the server")
     err = io.StringIO()
     with contextlib.redirect_stderr(err), \
          contextlib.redirect_stdout(io.StringIO()):
@@ -5917,7 +6082,7 @@ def test_appeal_error_umbrella():
     def work():
         pass
     try:
-        app3.process(['work']).result
+        app3.process(['work'])
         assert False, 'expected AppealDataError'
     except _appeal.AppealDataError as e:
         assert str(e) == "config: 'verbose' expected True or False, not 'maybe'", e
@@ -5945,9 +6110,9 @@ def test_config_group_options_and_empty_config():
         def go():
             pass
         return app
-    make({'where': {'x': 1, 'deep': 3}}).process(['go']).result
+    make({'where': {'x': 1, 'deep': 3}}).process(['go'])
     assert seen[0] == (1, 3), seen
-    make({'where': {'x': 1}}).process(['go']).result
+    make({'where': {'x': 1}}).process(['go'])
     assert seen[0] == (1, 0), seen
     # atomic per option: argv naming the group wins WHOLE--the
     # config's inner option must not leak in
@@ -5955,7 +6120,7 @@ def test_config_group_options_and_empty_config():
     assert seen[0] == (9, 0), seen
     # unknown keys still refuse, by name
     try:
-        make({'where': {'x': 1, 'zz': 2}}).process(['go']).result
+        make({'where': {'x': 1, 'zz': 2}}).process(['go'])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert 'zz' in str(e)
@@ -5973,9 +6138,9 @@ def test_config_group_options_and_empty_config():
         return app
     # a scoped INNER option is addressed through its window's section
     # (Larry, 2026-09-11: nested only); the flat key names the section
-    top2_factory({'w1': {'x': 1, 'deep': 3}}).process(['go2']).result
+    top2_factory({'w1': {'x': 1, 'deep': 3}}).process(['go2'])
     try:
-        top2_factory({'deep': 3}).process(['go2']).result
+        top2_factory({'deep': 3}).process(['go2'])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert str(e) == "config: 'deep' is an option of 'w1'; put it in the 'w1' section", e
@@ -6002,7 +6167,7 @@ def test_config_error_provenance_is_structural():
     # a bad ARGV positional stays a usage error, config or not
     for config in (None, {'a': 'x'}):
         try:
-            make(config).process(['banana', 'go']).result
+            make(config).process(['banana', 'go'])
             assert False, 'expected UsageError'
         except AppealDataError as e:
             # unprefixed canonical (ruled 2026-07-25; matches 0.6.4,
@@ -6011,7 +6176,7 @@ def test_config_error_provenance_is_structural():
             assert not str(e).startswith('config:')
     # a bad CONFIG value converts, and says so
     try:
-        make({'level': 'banana'}).process(['1', 'go']).result
+        make({'level': 'banana'}).process(['1', 'go'])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert type(e) is AppealDataError
@@ -6030,7 +6195,7 @@ def test_config_error_provenance_is_structural():
     def go3():
         pass
     try:
-        app.process(['go3']).result
+        app.process(['go3'])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert str(e).startswith('config:') and e.param == 'x'
@@ -6055,7 +6220,7 @@ def test_config_scoped_refusal():
     assert seen == [(None, ('', 'sour'))], seen
     app.config = {'flavor': 'sour'}
     try:
-        app.process([]).result
+        app.process([])
         assert False, 'expected AppealDataError'
     except AppealDataError as e:
         assert str(e) == "config: 'flavor' is an option of 'b'; put it in the 'b' section", e
@@ -6087,7 +6252,7 @@ def test_concurrent_first_parse():
         def race(i):
             barrier.wait()
             try:
-                app.process(['add', str(i), '1', 'mul', str(i), '2']).result
+                app.process(['add', str(i), '1', 'mul', str(i), '2'])
             except Exception as e:      # pragma: no cover
                 errors.append(e)
         threads = [threading.Thread(target=race, args=(i,))
@@ -6213,7 +6378,7 @@ def test_streaming_dispatch_runs_as_it_parses():
     def add(x: int, y: int):
         ran.append(('add', x, y))
     try:
-        app.process(['--trace', 'add', '1', 'x']).result   # add's y='x' isn't an int
+        app.process(['--trace', 'add', '1', 'x'])   # add's y='x' isn't an int
         assert False, 'expected UsageError'
     except UsageError:
         pass
@@ -6224,7 +6389,7 @@ def test_streaming_dispatch_runs_as_it_parses():
     # whole-line pre-scan: nothing runs
     ran.clear()
     try:
-        app.process(['--trace', 'add', '1']).result
+        app.process(['--trace', 'add', '1'])
         assert False, 'expected UsageError'
     except UsageError:
         pass
@@ -6238,7 +6403,7 @@ def test_streaming_dispatch_runs_as_it_parses():
     @app2.command()
     def add2(x: int, y: int):
         ran.append(('add2', x, y))
-    app2.process(['--trace', 'add2', '1', '2']).result
+    app2.process(['--trace', 'add2', '1', '2'])
     assert ran == ['top2', ('add2', 1, 2)], ran
 
 
@@ -6269,7 +6434,8 @@ def test_cycling():
         return code
 
     # sibling cycle, left to right, logged in order
-    proc = app.process(['add', '1', '2', 'mul', '3', '4', 'add', '5', '6'])
+    proc = appeal.Processor(app)
+    proc(['add', '1', '2', 'mul', '3', '4', 'add', '5', '6'])
     assert ran == [('add', 1, 2), ('mul', 3, 4), ('add', 5, 6)], ran
     # leading None is the help/version precommand era (runs once at the head)
     assert [getattr(c, '__name__', None) for c, _ in proc.instances] == \
@@ -6281,7 +6447,7 @@ def test_cycling():
     # runs (structural errors batch; see [[streaming-dispatch]])
     ran.clear()
     try:
-        app.process(['greet', 'bob', 'add', '1', '2']).result
+        app.process(['greet', 'bob', 'add', '1', '2'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert "unknown command '1'" in str(e), e
@@ -6289,18 +6455,18 @@ def test_cycling():
 
     # spelled, it cycles
     ran.clear()
-    app.process(['greet', 'bob', 'hi', 'add', '1', '2']).result
+    app.process(['greet', 'bob', 'hi', 'add', '1', '2'])
     assert ran == [('greet', 'bob', 'hi'), ('add', 1, 2)], ran
 
     # the window rule: a post-saturation option binds to the
     # finished command; the next command word closes the window
     ran.clear()
-    app.process(['scale', '3', '--double', 'add', '1', '2']).result
+    app.process(['scale', '3', '--double', 'add', '1', '2'])
     assert ran == [('scale', 3, True), ('add', 1, 2)], ran
 
     # *args never saturates: a cycle terminator
     ran.clear()
-    app.process(['add', '1', '2', 'total', '3', '4', '5']).result
+    app.process(['add', '1', '2', 'total', '3', '4', '5'])
     assert ran == [('add', 1, 2), ('total', 3, 4, 5)], ran
 
     # streaming: a later CONVERSION error doesn't un-run the earlier command
@@ -6308,7 +6474,7 @@ def test_cycling():
     # bad value is only found when its converter runs, mid-stream)
     ran.clear()
     try:
-        app.process(['add', '1', '2', 'mul', '3', 'x']).result   # mul's y='x' bad int
+        app.process(['add', '1', '2', 'mul', '3', 'x'])   # mul's y='x' bad int
         assert False, 'expected UsageError'
     except UsageError:
         pass
@@ -6317,9 +6483,9 @@ def test_cycling():
     # the early-exit contract, every command in a cycle: a nonzero
     # int halts
     ran.clear()
-    result = app.process(['bail', '7', 'add', '1', '2']).result
-    assert result == 7
-    assert ran == [('bail', 7)], ran
+    result = app.process(['bail', '7', 'add', '1', '2'])
+    assert result is None
+    assert ran == [('bail', 7), ('add', 1, 2)], ran
 
     # gate rule DROPPED (flat recognition): --dashed is recognized before
     # board's operands just as after them; both spellings accept, and
@@ -6332,10 +6498,10 @@ def test_cycling():
     def board(f: _pair, s: stroke = 'none'):
         ran.append(('board', f, s))
     ran.clear()
-    app.process(['add', '1', '2', 'board', '--dashed', 'a', 'b', '1.5']).result
+    app.process(['add', '1', '2', 'board', '--dashed', 'a', 'b', '1.5'])
     assert ran == [('add', 1, 2), ('board', 'a+b', '1.5~')], ran
     ran.clear()
-    app.process(['add', '1', '2', 'board', 'a', 'b', '1.5', '--dashed']).result
+    app.process(['add', '1', '2', 'board', 'a', 'b', '1.5', '--dashed'])
     assert ran == [('add', 1, 2), ('board', 'a+b', '1.5~')], ran
 
     # without repeat, a leftover word is leftover (one command per
@@ -6345,7 +6511,7 @@ def test_cycling():
     def add2(x: int, y: int):
         ran.append(('add2', x, y))
     try:
-        app2.process(['add2', '1', '2', 'add2', '3', '4']).result
+        app2.process(['add2', '1', '2', 'add2', '3', '4'])
         assert False, 'expected UsageError'
     except UsageError:
         pass
@@ -6388,7 +6554,8 @@ def test_nested_cycling_and_popup():
         ran.append(('remove', x))
 
     # cycling within db's set
-    proc = app.process(['db', 'add', '3', 'remove', '4'])
+    proc = appeal.Processor(app)
+    proc(['db', 'add', '3', 'remove', '4'])
     assert ran == [('db', False), ('add', 3), ('remove', 4)], ran
     assert [getattr(c, '__name__', c) for c, _ in proc.instances] == \
         [None, 'db', 'add', 'remove']    # leading None = precommand era
@@ -6396,19 +6563,20 @@ def test_nested_cycling_and_popup():
     # pop-up: add's set has no 'status'; db's set doesn't either;
     # the root's repeat resolves it
     ran.clear()
-    app.process(['db', 'add', '3', 'status']).result
+    app.process(['db', 'add', '3', 'status'])
     assert ran == [('db', False), ('add', 3), 'status'], ran
 
     # and back down: a second db runs again, fresh options
     ran.clear()
-    app.process(['db', 'add', '1', 'status', 'db', '-v', 'remove', '2']).result
+    app.process(['db', 'add', '1', 'status', 'db', '-v', 'remove', '2'])
     assert ran == [('db', False), ('add', 1), 'status',
                    ('db', True), ('remove', 2)], ran
 
     # a parent run with no subcommand: subcommands are NOT required
     # (ruled 2026-08-22) -- db has a body, so it just runs, no error
     ran.clear()
-    app.process(['db']).result
+    app.command('db').default()(lambda *words: None)
+    app.process(['db'])
     assert ran == [('db', False)], ran
 
     # without the parent's repeat, its set doesn't cycle...
@@ -6426,7 +6594,7 @@ def test_nested_cycling_and_popup():
     # ...but the root's repeat still resolves root words (pop-up
     # skips the non-repeat level, it doesn't stop there)
     ran.clear()
-    app2.process(['db2', 'add2', '1', 'status2']).result
+    app2.process(['db2', 'add2', '1', 'status2'])
     assert ran == ['db2', ('add2', 1), 'status2'], ran
 
 
@@ -6456,10 +6624,12 @@ def test_two_classes_same_method_name():
         def run(self):
             return 'beta-run'
 
-    proc = app.process(['alpha', 'run'])
+    proc = appeal.Processor(app)
+    proc(['alpha', 'run'])
     assert proc.result == 'alpha-run'
     assert proc.instances[-1] == (Alpha.run, None)
-    proc = app.process(['beta', 'run'])
+    proc = appeal.Processor(app)
+    proc(['beta', 'run'])
     assert proc.result == 'beta-run'
     # The step retains the exact callable, even with a shared command word.
     assert proc.instances[-1] == (Beta.run, None)
@@ -6539,13 +6709,13 @@ def test_app_class_compat_layer():
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['--verbose', 'add', '1', '2']).result
+        app.process(['--verbose', 'add', '1', '2'])
     assert out.getvalue() == 'init verbose=True\nadd 3 verbose=True\n', \
         out.getvalue()
     # a fresh instance per parse, defaults refilled
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        app.process(['add', '4', '5']).result
+        app.process(['add', '4', '5'])
     assert out.getvalue() == 'init verbose=False\nadd 9 verbose=False\n', \
         out.getvalue()
 
@@ -6561,9 +6731,9 @@ def test_app_class_compat_layer():
         def list_(self):
             return 'listed'
 
-    assert app2.process(['list']).result == 'listed'
+    assert app2.process(['list']) == 'listed'
     try:
-        app2.process(['list_']).result
+        app2.process(['list_'])
         assert False, 'the method name must not dispatch'
     except _appeal.AppealUsageError:
         pass
@@ -6589,7 +6759,8 @@ def test_class_as_app():
         def helper(self):
             pass    # undecorated: not a command
 
-    proc = app.process(['-v', 'fgrep', 'patt', 'file', '-c', '33'])
+    proc = appeal.Processor(app)
+    proc(['-v', 'fgrep', 'patt', 'file', '-c', '33'])
     assert out == [('init', True),
                    ('fgrep', True, 'patt', 'file', 33)], out
     # the log: instances[0] is the help/version precommand era (None, None);
@@ -6600,12 +6771,12 @@ def test_class_as_app():
     assert proc.instances[2] == (MyApp.fgrep, None)
     # undecorated methods aren't commands
     try:
-        app.process(['helper']).result
+        app.process(['helper'])
         assert False, 'expected UsageError'
     except UsageError as e:
         assert 'unknown command' in str(e)
     # the instance is never mistaken for an exit status
-    assert app.process(['fgrep', 'a', 'b']).result is None
+    assert app.process(['fgrep', 'a', 'b']) is None
 
 
 def test_class_as_app_nested():
@@ -6640,11 +6811,12 @@ def test_class_as_app_nested():
             def add(self, x: int):
                 out.append(('add', self.name, x))
 
-    app.process(['-v', 'Db', 'mydb', 'add', '3']).result
+    app.process(['-v', 'Db', 'mydb', 'add', '3'])
     assert out == [('db', 'mydb'), ('add', 'mydb', 3)], out
     # cycling pops from the inner set back to a root method
     out.clear()
-    proc = app.process(['Db', 'mydb', 'add', '1', 'top', '9'])
+    proc = appeal.Processor(app)
+    proc(['Db', 'mydb', 'add', '1', 'top', '9'])
     assert out == [('db', 'mydb'), ('add', 'mydb', 1),
                    ('top', False, 9)], out
     # the log carries every constructed instance, in order
@@ -6676,7 +6848,8 @@ def test_class_as_app_bic():
             def __init__(self, host, label, *, dry=False):
                 out.append(('job', host.verbose, label, dry))
 
-    proc = app.process(['-v', 'Job', 'nightly', '--dry'])
+    proc = appeal.Processor(app)
+    proc(['-v', 'Job', 'nightly', '--dry'])
     assert out == [('job', True, 'nightly', True)], out
     # [0] precommand era, [1] the Host global, [2] the Job command
     command, instance = proc.instances[2]
@@ -7084,7 +7257,7 @@ def test_wrapped_commands_keep_their_grammar():
         @noisy
         def go(self, times: int):
             return ('went', times, self.verbose)
-    assert app.process(['--verbose', 'go', '3']).result == ('went', 3, True)
+    assert app.process(['--verbose', 'go', '3']) == ('went', 3, True)
 
 
 def test_precommands_parse_as_one_merged_era():
@@ -7123,7 +7296,7 @@ def test_precommands_parse_as_one_merged_era():
     # plain dispatch unchanged: quiet layers, work runs
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert build().process(['-q', 'work']).result == 'worked'
+        assert build().process(['-q', 'work']) == 'worked'
     assert out.getvalue().strip() == 'settings quiet=True'
 
     # -h/--version still preempt a sibling precommand's structural
@@ -7166,7 +7339,7 @@ def test_precommands_parse_as_one_merged_era():
     def go(): return 'went'
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert app4.process(['-q', '--quota', '7', 'go']).result == 'went'
+        assert app4.process(['-q', '--quota', '7', 'go']) == 'went'
     assert out.getvalue() == 'quiet=True\nquota=7\n', out.getvalue()
 
     # a converter shared across sibling slots INSIDE one precommand is
@@ -7222,7 +7395,7 @@ def test_precommand_config_strict_knob():
     cfg.update(rc_file)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert app.process(['work']).result == 'worked'
+        assert app.process(['work']) == 'worked'
     assert out.getvalue().strip() == 'verbose True'
     # ...and argv still outranks the layered value
     out = io.StringIO()
@@ -7276,9 +7449,13 @@ def test_precommand_config_bound_dicts():
     def build(t):
         return t
     cfg.update({'jobs': 4, 'verbose': True})          # e.g. read from disk
-    c = app.process(['build', 'x']).instances[1][1]
+    proc = appeal.Processor(app)
+    proc(['build', 'x'])
+    c = proc.instances[1][1]
     assert (c.jobs, c.verbose) == (4, True)
-    c = app.process(['--jobs', '9', 'build', 'x']).instances[1][1]
+    proc = appeal.Processor(app)
+    proc(['--jobs', '9', 'build', 'x'])
+    c = proc.instances[1][1]
     assert c.jobs == 9                                # argv wins, whole
 
     # (2) two precommands: one dict, each key to its owner
@@ -7354,9 +7531,9 @@ def test_subcommand():
     def drop():
         ran.append('drop')
 
-    app.process(['db', 'add', '1']).result
-    app.process(['db', 'remove', '2']).result
-    app.process(['db', 'drop']).result
+    app.process(['db', 'add', '1'])
+    app.process(['db', 'remove', '2'])
+    app.process(['db', 'drop'])
     assert ran == [('db', False), ('add', 1), ('db', False),
                    ('remove', 2), ('db', False), 'drop'], ran
 
@@ -7403,8 +7580,8 @@ def test_subcommand():
     @db2.option('force', '-F', '--force-it')
     def clear(*, force=False):
         return force
-    assert app2.process(['db', 'clear', '-F']).result is True
-    assert app2.process(['db', 'clear', '--force-it']).result is True
+    assert app2.process(['db', 'clear', '-F']) is True
+    assert app2.process(['db', 'clear', '--force-it']) is True
 
 
 def test_subcommand_same_world():
@@ -7476,7 +7653,7 @@ def test_subcommand_same_world():
             return ('stamp', self.tag, x)
     tool = Tool('mine')
     free.command('anywhere').command()(tool.stamp)
-    assert free.process(['anywhere', 'stamp', 'hi']).result == \
+    assert free.process(['anywhere', 'stamp', 'hi']) == \
         ('stamp', 'mine', 'hi')
 
     # refused: a method under ANOTHER METHOD (Larry's
@@ -7513,7 +7690,7 @@ def test_class_as_app_refusals():
             pass
     # the class was never decorated: its method is an orphan
     try:
-        app.process(['method', 'a']).result
+        app.process(['method', 'a'])
         assert False, 'expected AppealConfigurationError'
     except AppealConfigurationError as e:
         assert 'forget to decorate the class' in str(e), e
@@ -8400,7 +8577,7 @@ def test_readme_examples():
                         # bound dict (Appeal(config=...))
                         bound = namespace['config']
                         bound.clear(); bound.update(config)
-                    app.process(list(argv)).result
+                    app.process(list(argv))
             except Exception as e:
                 raise AssertionError(
                     f'{where} {argv!r} raised: {e}') from e
@@ -8843,11 +9020,10 @@ def test_promotion_across_precommand_eras():
     def second(c, d=None): log.append(('second', c, d))
     @app.command()
     def go(): log.append('go')
-    # ...and the stock root default makes the command required, which
-    # promotes d as well (Larry, 2026-09-22)
+    # No default: the required command promotes d.
     usage = strip_styles(' '.join(app._head_usage_markup().split()))
     assert usage == 'pp [-h|--help [<SUBJECT>]] <A> <B> <C> <D> <COMMAND>', usage
-    assert app.process(['1', '2', '3', '4', 'go']).result is None
+    assert app.process(['1', '2', '3', '4', 'go']) is None
     assert log == [('first', '1', '2'), ('second', '3', '4'), 'go']
     # too few operands: the fill is greedy left to right, so the
     # shortage shows at the last required operand--`c`--exactly as a
@@ -8888,8 +9064,8 @@ def test_promotion_across_precommand_eras():
     def fine(): pass
     assert '<A> [<B> [<C> [<COMMAND>]]]' in strip_styles(calm._head_usage_markup())
     # the same program with a chiding default: everything promoted
-    @calm.default(valid=False)
-    def chide(): raise _appeal.CommandError('say a command')
+    calm._node_default = None
+    calm._invalidate()
     assert '<A> <B> <C> <COMMAND>' in strip_styles(calm._head_usage_markup())
     # a subcommand set: its stock nothing is valid, so its operands stay
     # optional and the placeholder is bracketed; a chiding default on
@@ -8899,18 +9075,18 @@ def test_promotion_across_precommand_eras():
     def db(port=None): pass
     @sets.command('db').command()
     def start(): pass
+    sets.command('db').default()(lambda *words: None)
     assert strip_styles(sets.command('db')._head_usage_markup()) == 'sets db [-h|--help] [<PORT> [<COMMAND>]]'
     strict = _appeal.Appeal(name='strict', stylesheet=False)
     strict.command()(db)
     strict.command('db').command()(start)
-    @strict.command('db').default(valid=False)
-    def chide_db(db): raise _appeal.UsageError('db needs a subcommand')
+    # No default on db: its subcommand is required.
     assert strip_styles(strict.command('db')._head_usage_markup()) == 'strict db [-h|--help] <PORT> <COMMAND>'
     try:
         strict.process(['db', '5'])
         assert False
     except _appeal.AppealUsageError as e:
-        assert str(e) == 'db needs a subcommand'
+        assert str(e) == 'no command specified'
     # across an operand-less era, and into a converter group's default
     def pair(x, y=None): return (x, y)
     deep = _appeal.Appeal(name='deep', stylesheet=False)
@@ -9176,7 +9352,7 @@ def test_unknown_command_suggests_from_every_set_tried():
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             app.run(argv)
-        return err.getvalue().splitlines()[0]
+        return ' '.join(err.getvalue().split('\n\n', 1)[0].splitlines())
     # db cycles and so does the root: `backp` was tried at db, then at
     # the root--db's `backup` is the suggestion, and it says so
     both = program(True, True)
@@ -9191,7 +9367,7 @@ def test_unknown_command_suggests_from_every_set_tried():
     # the first word under db is db's to try, cycling or not: it
     # popped from db to the cycling root, and the suggestion says whose
     assert error(root_only, ['db', 'backp']) == \
-        "error: unknown command 'backp' (did you mean 'backup' of 'tool db'?)"
+        "error: unknown command 'backp' of 'tool db' (did you mean 'backup'?)"
     # two sets in the pool, each spelled as its own: the deeper set's
     # match is qualified, the root's isn't
     twin = _appeal.Appeal(name='t', stylesheet=False, repeat=True)

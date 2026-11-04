@@ -183,8 +183,8 @@ The fine print:
 
 ## 3: Reshaping the page: the template
 
-The page's structure is ONE template--a plain string on your
-Appeal instance--naming seven sections: `{usage}`, `{summary}`,
+The help page's structure is one template--the string at
+`app.templates['help']`--naming seven sections: `{usage}`, `{summary}`,
 `{doc}`, `{options}`, `{arguments}`, `{commands}`, `{topics}`.  All
 seven must appear.  The template establishes the page's ORDER, and its text
 between placeholders is **Markdown**--the section headings, in
@@ -194,7 +194,7 @@ default).  Replace it to taste:
     import appeal
 
     app = appeal.Appeal(name='terse')
-    app.templates = (
+    app.templates['help'] = (
         'usage: {usage}\n'
         '\n'
         '{summary}\n'
@@ -396,9 +396,18 @@ positional argument.  An option whose parameter is a plain type
 requires its value, full stop--exactly like make's man page marks
 `-j [jobs]` and not `-f [file]`.
 
-An optional operand is *greedy*: when `-j` has a next token, it
-takes it--whatever it looks like.  So `make all -j install`
+An optional oparg consumes the next token unless ordinary option recognition
+identifies an option or `--`. An intervening option ends collection; it does
+not pause it. Negative numbers follow the same rules as positional arguments.
+So `make -j --verbose` leaves the jobs value omitted and handles `--verbose`,
+but `make all -j install`
 hands `install` to `-j` and fails loudly--`invalid value
 'install' (not a valid int)`--rather than quietly guessing you
 meant it as a target.  If `-j` should not eat the word after
-it, give `-j` its value explicitly or put it last.
+it, give `-j` its value explicitly, put it last, or end option processing
+with `--`.
+
+Required opargs always consume literally, including `--` and known option
+spellings. Attached values are also literal, whether required or optional.
+For multi-oparg options, attachment supplies the first value and collection
+continues: `-q1 2 3`, `--query=1 2 3`, and `-q 1 2 3` are equivalent.

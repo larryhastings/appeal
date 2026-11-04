@@ -263,7 +263,8 @@ def test_repl_in_process():
     # the Processor's repr is for debugging, not the REPL's output
     # (the Sol review's original symptom)
     with contextlib.redirect_stdout(io.StringIO()):
-        p = app.process(['add', '1', '1'])
+        p = appeal.Processor(app)
+        p(['add', '1', '1'])
     assert repr(p).startswith('<Processor result=')
     assert '<Processor' not in out
 
@@ -971,7 +972,7 @@ def test_config_vet_refusals():
     for config, exc, complaint in cases:
         cfg.clear(); cfg.update(config)
         try:
-            app.process(['go', 'd']).result
+            app.process(['go', 'd'])
             assert False, 'expected %s for %r' % (exc.__name__, config)
         except exc as e:
             assert complaint in str(e), (config, str(e))
@@ -982,7 +983,7 @@ def test_config_vet_refusals():
     def top1(x: g1 = None):
         return x
     try:
-        strict.process([]).result
+        strict.process([])
         assert False
     except AppealDataError as e:
         assert str(e) == ("config: 'x' is a converter group; its section "
@@ -991,7 +992,7 @@ def test_config_vet_refusals():
     @lenient.precommand()
     def top2(x: g1 = None):
         return x
-    assert lenient.process([]).result is None
+    assert lenient.process([]) is None
     # the refusal names the whole dotted section, however deep, for
     # a group in a positional slot and for a group option alike
     def inner(*, a: int = 0):
@@ -1027,7 +1028,7 @@ def test_config_vet_refusals():
     @app2.precommand()
     def main2(o: outer2 = None):
         return o
-    assert app2.process([]).result == ((1, 2), 3)
+    assert app2.process([]) == ((1, 2), 3)
 
 
 def test_required_shared_forward_checked_in_its_own_era():
@@ -1041,7 +1042,7 @@ def test_required_shared_forward_checked_in_its_own_era():
     @app.command()
     def build():
         return 'built'
-    assert app.process(['--token', 'abc', 'build']).result == 'built'
+    assert app.process(['--token', 'abc', 'build']) == 'built'
     try:
         app.process(['build', '--token', 'abc'])
         assert False
@@ -1788,9 +1789,9 @@ def test_double_dash_before_a_command_word_is_consumed_once():
     @app.command()
     def echo(*args):
         return list(args)
-    assert app.process(['echo', '--', '--', '--', 'hello', '--', '--']).result == \
+    assert app.process(['echo', '--', '--', '--', 'hello', '--', '--']) == \
         ['--', '--', 'hello', '--', '--']
-    assert app.process(['--', 'cmd']).result == ('cmd', 'dflt')
+    assert app.process(['--', 'cmd']) == ('cmd', 'dflt')
     for argv in (['--', '--', 'cmd'], ['--'] * 14 + ['cmd']):
         try:
             app.process(argv)
@@ -1798,7 +1799,7 @@ def test_double_dash_before_a_command_word_is_consumed_once():
         except UsageError as e:
             assert str(e).startswith("unknown command '--'"), e
     # after the word, `--` is the word's own era's business
-    assert app.process(['--', 'cmd', '--', '--x']).result == ('cmd', '--x')
+    assert app.process(['--', 'cmd', '--', '--x']) == ('cmd', '--x')
 
 
 def test_help_hint_names_the_best_way_in():
@@ -1832,12 +1833,15 @@ def test_help_hint_names_the_best_way_in():
         # (default_command_mappings: -h and --help), not the program's
         (only_h, "(run 'tool -h' for a list of commands)",
                  "(run 'tool db --help' for a list of commands)"),
-        (None, 'usage: tool <COMMAND>', 'usage: tool db [<COMMAND>]'),
+        (None, 'usage: tool <COMMAND>', 'usage: tool db <COMMAND>'),
         )
     for mappings, at_root, at_db in cases:
         app = program(mappings)
-        assert err(app, ['buidl']) == at_root, (mappings, err(app, ['buidl']))
-        assert err(app, ['db', 'strat']) == at_db, (mappings, err(app, ['db', 'strat']))
+        app._finalize()
+        assert str(appeal.CommandError(app._help_hint())) == (at_root if mappings else '')
+        assert str(appeal.CommandError(app.command('db')._help_hint())) == (at_db if mappings else '')
+        assert err(app, ['buidl']).startswith('usage: tool ')
+        assert err(app, ['db', 'strat']).startswith('usage: tool db ')
 
 
 def test_anonymous_command_nodes():
@@ -1879,7 +1883,7 @@ def test_anonymous_command_nodes():
     node = app.command('db')
     assert node._node_repeat and node._node_restriction == 'hidden'
     assert node._command_mappings is None
-    assert app.process(['db', 'start']).result == 'start'
+    assert app.process(['db', 'start']) == 'start'
     assert 'db' not in app._visible_table()
     # an anonymous node that already carries subcommands can't take an
     # existing word: that would be two nodes for one word
@@ -1960,8 +1964,8 @@ def test_a_function_belongs_to_one_class():
         def __init__(self): pass
         @app2.command()
         def second(self): return type(self).__name__
-    assert app2.process(['first']).result == 'One'
-    assert app2.process(['second']).result == 'Two'
+    assert app2.process(['first']) == 'One'
+    assert app2.process(['second']) == 'Two'
 
 
 def test_load_without_pathlib():
@@ -2007,7 +2011,7 @@ def test_config_inject_shapes():
 
     def drive(config):
         seen[:] = []
-        make_app(config).process(['go']).result
+        make_app(config).process(['go'])
         return seen[0]
 
     assert drive({'tags': ['a', 'b'], 'adds': [1, [2]],
@@ -2051,7 +2055,7 @@ def test_registration_errors():
     app = Appeal(name='dup')
     app.command(name='x')(lambda: 'first')
     app.command(name='x')(lambda: 'second')
-    assert app.process(['x']).result == 'second'
+    assert app.process(['x']) == 'second'
     app2 = Appeal(name='clash')
     @app2.global_command()
     def go():
@@ -2063,11 +2067,8 @@ def test_registration_errors():
     except AppealConfigurationError as e:
         assert 'same name' in str(e)
     app3 = Appeal(name='empty')
-    try:
-        app3._table()
-        assert False, 'expected AppealConfigurationError'
-    except AppealConfigurationError as e:
-        assert 'no commands' in str(e)
+    assert app3._table() == {}
+    assert app3.run([]) == 0
     try:
         app3.command('zzz').plan
         assert False, 'expected AppealConfigurationError'
@@ -2124,7 +2125,8 @@ def test_nested_class_repeat_and_parse_for():
         @db_command.command()
         def wipe(self):
             ran.append(('wipe', self.label))
-    proc = app.process(['db', 'main', 'wipe'])
+    proc = appeal.Processor(app)
+    proc(['db', 'main', 'wipe'])
     assert ran == [('db', 'main'), ('wipe', 'main')], ran
     # the instance log carries the parent class instance
     assert any(isinstance(i, Db) for c, i in proc.instances), proc.instances
@@ -2890,9 +2892,9 @@ def test_completion_compact_short_options():
     # ...and the separated spelling behaves identically.
     assert app.complete(['go', '-n'], '') == []
     # an unknown char spoils the whole token (the parser would refuse
-    # the line); completion just has no opinion about it.
+    # the line); completion offers help, not guessed option ownership.
     assert sorted(app.complete(['go', '-vz'], '-')) == \
-        ['--all', '--help', '--num', '--verbose', '-a', '-h', '-n', '-v']
+        ['--help', '-h']
 
 
 def test_parse_short_options_directly():
@@ -2908,11 +2910,7 @@ def test_parse_short_options_directly():
     assert carve('-x=') == [('x', '=')]
     assert carve('-abx') == [('a', None), ('b', None), ('x', None)]
     assert carve('-abz') == [('a', None), ('b', None), ('z', None)]
-    try:
-        carve('-abzq')       # multi-oparg option isn't last in the bundle
-        assert False, 'expected UsageError'
-    except UsageError as e:
-        assert 'must be last in a bundle' in str(e)
+    assert carve('-abzq') == [('a', None), ('b', None), ('z', 'q')]
     try:
         carve('-abq')        # q: unknown option
         assert False, 'expected UsageError'
@@ -2953,7 +2951,7 @@ def test_main_exit_status_rule():
             return e.code
     assert status_of(None) == 0
     assert status_of(0) == 0
-    assert status_of(3) == 3
+    assert status_of(3) == 0
     assert status_of(True) == 0
     assert status_of(False) == 0
     assert status_of('hello') == 0
@@ -3052,16 +3050,16 @@ def test_defaults_inference_class_and_tuple():
         return target
     # I1: a custom-class default--the operand converts through the
     # class, so the function sees ONE type either way
-    assert app.process(['build']).result == pathlib.Path('out')
-    assert app.process(['build', 'src/x']).result == pathlib.Path('src/x')
+    assert app.process(['build']) == pathlib.Path('out')
+    assert app.process(['build', 'src/x']) == pathlib.Path('src/x')
     # I2: a tuple default--its length is the arity, its element
     # types the converters, and the result is a tuple
     app2 = Appeal(name='i2')
     @app2.command()
     def crop(box=(0, 2.5)):
         return box
-    assert app2.process(['crop']).result == (0, 2.5)
-    assert app2.process(['crop', '3', '4']).result == (3, 4.0)
+    assert app2.process(['crop']) == (0, 2.5)
+    assert app2.process(['crop', '3', '4']) == (3, 4.0)
     # a class with no inspectable signature takes one string, and one
     # whose constructor can't take it fails politely, at conversion,
     # naming the parameter.  range, not datetime (Larry, 2026-09-19):
@@ -3088,7 +3086,7 @@ def test_dispatch_more_shapes():
     appv.option('vflag', '-V')(vg)
     appv.option('version_word', '--version')(vg)
     appv.global_command()(vg)
-    assert appv.process(['-V']).result == (True, False)
+    assert appv.process(['-V']) == (True, False)
     # config replay: the synth carries no operands, so the required
     # positional's "missing argument" is the benign, swallowed case
     appc = Appeal(name='c7')
@@ -3096,7 +3094,7 @@ def test_dispatch_more_shapes():
     @appc.global_command()
     def top(src, *, verbose=False):
         return (src, verbose)
-    assert appc.process(['hello']).result == ('hello', True)
+    assert appc.process(['hello']) == ('hello', True)
     # documentation() skips the doc body of an undocumented command
     # (the heading still appears)
     appd = Appeal(name='doc6')
@@ -3119,7 +3117,7 @@ def test_dispatch_more_shapes():
             return ('wipe', self.label)
     appo.command(name='db')(Db)
     appo.command('db').command()(Db.wipe)
-    assert appo.process(['db', 'x', 'wipe']).result == ('wipe', 'x')
+    assert appo.process(['db', 'x', 'wipe']) == ('wipe', 'x')
     # a command() tear-off never applied: the node exists without a
     # callable, and the warm-up build simply skips it
     appt = Appeal(name='t7')
@@ -3127,7 +3125,7 @@ def test_dispatch_more_shapes():
     def real(x):
         return x
     unused = appt.command('ghost')
-    assert appt.process(['real', 'a']).result == 'a'
+    assert appt.process(['real', 'a']) == 'a'
     # the global-plan cache: the era path reused on a second run
     appg = Appeal(name='gc')
     @appg.global_command()
@@ -3136,8 +3134,8 @@ def test_dispatch_more_shapes():
     @appg.command()
     def run():
         return 'ran'
-    assert appg.process(['run']).result == 'ran'
-    assert appg.process(['--trace', 'run']).result == 'ran'
+    assert appg.process(['run']) == 'ran'
+    assert appg.process(['--trace', 'run']) == 'ran'
 
 
 def test_precommand_wand_no_move_needed():
@@ -3235,7 +3233,7 @@ def test_frontend_more_shapes():
     @app.command()
     def go(x, *, v=False, verbose=False):
         return (x, v, verbose)
-    assert app.process(['go', 'z', '--verbose']).result == ('z', False, True)
+    assert app.process(['go', 'z', '--verbose']) == ('z', False, True)
     try:
         app.process(['go', 'z', '-v'])
         assert False, 'expected AppealUsageError'
@@ -3250,7 +3248,7 @@ def test_frontend_more_shapes():
     app2.option('level', '--lvl')(cmd)
     app2.option('level', '--lvl')(cmd)
     app2.command()(cmd)
-    assert app2.process(['cmd', '--lvl', '3']).result == 3
+    assert app2.process(['cmd', '--lvl', '3']) == 3
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         app2.process(['help', 'cmd'])
@@ -3261,7 +3259,7 @@ def test_frontend_more_shapes():
     app3 = Appeal(name='seq')
     app3.option('first', '--one')(cmd2)
     app3.command()(cmd2)
-    assert app3.process(['cmd2', '--one', '5', '--second']).result == (5, True)
+    assert app3.process(['cmd2', '--one', '5', '--second']) == (5, True)
     # sibling-parents pairing: a group option carrying NONE of the
     # sibling-shared strings stays out of the pairing
     def g1(*, shared=False):
@@ -3276,7 +3274,7 @@ def test_frontend_more_shapes():
         return (a, b, c)
     plan = app4.command('trio').plan
     assert [k for k, keys in plan.sibling_parents] == ['-a', '-b']
-    assert app4.process(['trio', '-a', '--shared']).result == \
+    assert app4.process(['trio', '-a', '--shared']) == \
         (('g1', True), None, None)
 
 
@@ -3292,7 +3290,7 @@ def test_group_option_required_nested_counts():
     @app.command()
     def cmd(*, g: outer = None):
         return g
-    assert app.process(['cmd', '-g', '1', '2', '3']).result == ('1', ('2', '3'))
+    assert app.process(['cmd', '-g', '1', '2', '3']) == ('1', ('2', '3'))
     try:
         app.process(['cmd', '-g', '1', '2'])
         assert False, 'expected AppealUsageError'
@@ -3313,9 +3311,9 @@ def test_chain_options_deep_shapes():
         return p
     # a chain FOLD invoked twice: the second occurrence reuses the
     # instance; the dry pass builds it too, deferring init/option
-    assert app.process(['grandparent', '--count', '--count']).result == (2, 0)
+    assert app.process(['grandparent', '--count', '--count']) == (2, 0)
     # a chain VALUE option with its value attached
-    assert app.process(['grandparent', '--flag=5']).result == (0, 5)
+    assert app.process(['grandparent', '--flag=5']) == (0, 5)
     # a chain-summoned MIDDLE level starving on its required operand:
     # it has no kwargs (the typed option lives on the deepest level),
     # so the availability message is the generic form
@@ -3497,7 +3495,7 @@ def test_astra_r01_backend_reads_only_the_plan():
     @app.option('value', '--value', annotation=int)
     def command(*, value: str = ''):
         return value
-    result = app.process(['--value', '5']).result
+    result = app.process(['--value', '5'])
     assert type(result) is int and result == 5
     # a functools.wraps wrapper: the wrapped function's defaults, both
     # positional (once a crash: tuple.index on the wrapper's code) and
@@ -3507,13 +3505,13 @@ def test_astra_r01_backend_reads_only_the_plan():
     @functools.wraps(original)
     def wrapper(*args, **kwargs):
         return original(*args, **kwargs)
-    assert _probe(wrapper).process([]).result == 'DEFAULT'
+    assert _probe(wrapper).process([]) == 'DEFAULT'
     def original2(*, enabled=True):
         return enabled
     @functools.wraps(original2)
     def wrapper2(*args, **kwargs):
         return original2(*args, **kwargs)
-    assert _probe(wrapper2).process(['--enabled']).result is False
+    assert _probe(wrapper2).process(['--enabled']) is False
     # a decorated BOUND method keeps its binding: the bound object
     # proxies __wrapped__ to the bare function, which carries self
     def decorated(function):
@@ -3525,7 +3523,7 @@ def test_astra_r01_backend_reads_only_the_plan():
         @decorated
         def method(self, value: int):
             return value
-    assert _probe(Owner().method).process(['5']).result == 5
+    assert _probe(Owner().method).process(['5']) == 5
     # an Option's option() parameter annotated Annotated[str, int]
     # converts with the LAST metadata (Appeal's rule), not the outer str
     if sys.version_info >= (3, 9):
@@ -3539,7 +3537,7 @@ def test_astra_r01_backend_reads_only_the_plan():
                 return self.value
         def total(*, total: Sum = None):
             return total
-        assert _probe(total).process(['--total', '5']).result == 5
+        assert _probe(total).process(['--total', '5']) == 5
 
 
 def test_astra_r03_no_user_code_before_the_line_scans():
@@ -3553,7 +3551,7 @@ def test_astra_r03_no_user_code_before_the_line_scans():
         return 'north'
     def command(*, direction: north = None):
         return direction
-    assert _probe(command).process(['--direction']).result == 'north'
+    assert _probe(command).process(['--direction']) == 'north'
     assert events == ['north']
     events.clear()
     try:
@@ -3631,8 +3629,8 @@ def test_parse_once_edges():
     @app2.default_command()
     def dflt():
         return 'default'
-    assert app2.process([]).result == 'default'
-    assert app2.process([]).result == 'default'       # the cached plan
+    assert app2.process([]) == 'default'
+    assert app2.process([]) == 'default'       # the cached plan
     # config replay: a group value with the WRONG number of items is a
     # structural refusal--config provenance, before any conversion
     def pair(x: int, y: int):
@@ -3734,12 +3732,13 @@ def test_era_share_and_immediate():
     @app4.precommand(immediate=True)
     def early(*, bail=False):
         seen.append(('early', bail))
-        return 3 if bail else None
+        if bail:
+            raise SystemExit(3)
     @app4.command()
     def work():
         seen.append(('work',))
     seen.clear()
-    assert app4.process(['--bail', 'nonsense']).result == 3
+    assert app4.run(['--bail', 'nonsense']) == 3
     assert seen == [('early', True)]
     seen.clear()
     app4.process(['work'])
@@ -3792,7 +3791,7 @@ def test_era_share_and_immediate():
     assert node._node_share
 
 
-def test_double_dash_is_era_scoped():
+def test_double_dash_is_command_scoped():
     # ruled 2026-09-08 (click-style, reversing the line-wide rule of
     # 2026-09-07): `--` turns off option recognition for the rest of
     # ITS era; a later era starts fresh--unless the era shares FORWARDS,
@@ -3825,8 +3824,8 @@ def test_double_dash_is_era_scoped():
     @app2.command()
     def commit2(msg, *, amend=False):
         return (msg, amend)
-    assert app2.process(['--', 'commit2', '--amend', 'x']).result == ('x', True)
-    assert app2.process(['--', 'commit2', '--', '-m']).result == ('-m', False)
+    assert app2.process(['--', 'commit2', '--amend', 'x']) == ('x', True)
+    assert app2.process(['--', 'commit2', '--', '-m']) == ('-m', False)
     # sharing carries the state: a sharing precommand's `--` reaches the
     # next era, so --flag there is an operand--and with nothing to take
     # it, one argument too many, not an unknown option
@@ -3835,17 +3834,13 @@ def test_double_dash_is_era_scoped():
     def pre(x): return x
     @app3.command()
     def cmd(*, flag=False): return flag
-    try:
-        app3.process(['--', '-x', 'cmd', '--flag'])
-        assert False, 'expected AppealUsageError'
-    except appeal.AppealUsageError as e:
-        assert str(e) == "unexpected argument '--flag'", e
+    assert app3.process(['--', '-x', 'cmd', '--flag']) is True
     app4 = Appeal(name='dd4', default_mappings=None)
     @app4.precommand()                              # the last: doesn't share on
     def pre4(x): return x
     @app4.command()
     def cmd4(*, flag=False): return flag
-    assert app4.process(['--', '-x', 'cmd4', '--flag']).result is True
+    assert app4.process(['--', '-x', 'cmd4', '--flag']) is True
 
 
 def test_astra_r04_precommand_operands_in_registration_order():
@@ -3874,9 +3869,9 @@ def test_astra_r05_reservation_reads_short_bundles():
         return src, dest, verbose, output
     app = _probe(cp)
     expected = (('src',), 'dest', True, 'out')
-    assert app.process(['src', 'dest', '-v', '-o', 'out']).result == expected
-    assert app.process(['src', 'dest', '-vo', 'out']).result == expected
-    assert app.process(['src', 'dest', '-voout']).result == expected
+    assert app.process(['src', 'dest', '-v', '-o', 'out']) == expected
+    assert app.process(['src', 'dest', '-vo', 'out']) == expected
+    assert app.process(['src', 'dest', '-voout']) == expected
 
 
 def test_astra_r11_completion_shares_the_option_rule():
@@ -3890,7 +3885,7 @@ def test_astra_r11_completion_shares_the_option_rule():
     def command(number: int, hue: color):
         return number, hue
     app = _probe(command)
-    assert app.process(['-1', 'red']).result == (-1, 'red')
+    assert app.process(['-1', 'red']) == (-1, 'red')
     assert app.complete(['1'], '') == ['blue', 'red']
     assert app.complete(['-1'], '') == ['blue', 'red']
 
@@ -3911,15 +3906,15 @@ def test_astra_r09_conjured_options_are_ordinary_options():
         assert False, 'expected AppealUsageError'
     except appeal.AppealUsageError as e:
         assert "'nonsense' isn't a boolean" in str(e), e
-    assert _probe(command).process(['--flag=true']).result == ('', True)
-    assert _probe(command).process(['--flag=YES']).result == ('', True)
+    assert _probe(command).process(['--flag=true']) == ('', True)
+    assert _probe(command).process(['--flag=YES']) == ('', True)
     def mixin(*, verbose: appeal.counter() = 0):
         return verbose
     def counted(m: mixin = None):
         return m
     app = _probe(counted)
-    assert app.process(['-v', '-v']).result == 2
-    assert app.process(['-vv']).result == 2
+    assert app.process(['-v', '-v']) == 2
+    assert app.process(['-vv']) == 2
 
 
 def test_astra_r02_config_reaches_its_owner():
@@ -3936,8 +3931,8 @@ def test_astra_r02_config_reaches_its_owner():
     @app.precommand()
     def command(log: logging = None):
         return log
-    assert app.process([]).result == 'info'
-    assert app.process(['--level', 'debug']).result == 'debug'   # argv wins
+    assert app.process([]) == 'info'
+    assert app.process(['--level', 'debug']) == 'debug'   # argv wins
     def group(first='A', second='B', *, flag=False):
         return first, second, flag
     app2 = Appeal(name='probe', default_mappings=None)
@@ -3945,7 +3940,7 @@ def test_astra_r02_config_reaches_its_owner():
     @app2.precommand()
     def command2(*, group: group = None):
         return group
-    assert app2.process([]).result == ('A', 'CONFIGURED', False)
+    assert app2.process([]) == ('A', 'CONFIGURED', False)
     # an argv-built nested instance takes the config value too (argv
     # wins for the options it set)
     def logging3(*, level='warn', color=False):
@@ -3955,14 +3950,14 @@ def test_astra_r02_config_reaches_its_owner():
     @app3.precommand()
     def command3(log: logging3 = None):
         return log
-    assert app3.process(['--level', 'debug']).result == ('debug', True)
+    assert app3.process(['--level', 'debug']) == ('debug', True)
     # a false flag is ABSENT (documented): the default stays
     app4 = Appeal(name='probe', default_mappings=None)
     app4.config = {'log': {'color': False, 'level': 'x'}}
     @app4.precommand()
     def command4(log: logging3 = None):
         return log
-    assert app4.process([]).result == ('x', False)
+    assert app4.process([]) == ('x', False)
     # an inner option of a group OPTION: built from the mapping when
     # argv didn't name the group; argv naming the group wins WHOLE
     # (atomic per option: the section is the option's one value)
@@ -3971,8 +3966,8 @@ def test_astra_r02_config_reaches_its_owner():
     @app6.precommand()
     def command6(*, group: group = None):
         return group
-    assert app6.process([]).result == ('A', 'B', True)
-    assert app6.process(['--group', 'X']).result == ('X', 'B', False)
+    assert app6.process([]) == ('A', 'B', True)
+    assert app6.process(['--group', 'X']) == ('X', 'B', False)
     # the owner is found past a leaf slot and past another group slot
     def other(*, verbose=False):
         return verbose
@@ -3984,15 +3979,15 @@ def test_astra_r02_config_reaches_its_owner():
     def command7(count: int = 0, o: other = None, log: logging = None,
                  *, mark: stamp = None):
         return (count, o, log, mark)
-    assert app7.process([]).result == (0, None, 'info', 'stamped')
-    assert app7.process(['3']).result == (3, None, 'info', 'stamped')
+    assert app7.process([]) == (0, None, 'info', 'stamped')
+    assert app7.process(['3']) == (3, None, 'info', 'stamped')
     # a false nullary is absent, like a false flag
     app7b = Appeal(name='probe', default_mappings=None)
     app7b.config = {'mark': False}
     @app7b.precommand()
     def command7b(*, mark: stamp = None):
         return mark
-    assert app7b.process([]).result is None
+    assert app7b.process([]) is None
     # two levels down, both unbuilt: the mapping nests to the owner
     def outer(*, inner: logging = None):
         return inner
@@ -4001,8 +3996,8 @@ def test_astra_r02_config_reaches_its_owner():
     @app8.precommand()
     def command8(*, a: other = None, o: outer = None):
         return o
-    assert app8.process([]).result == 'info'
-    # an owner behind a *args slot can't be addressed by a mapping
+    assert app8.process([]) == 'info'
+    # A *args value must enumerate occurrences, not supply one ambiguous mapping.
     def each(x, *, tag=''):
         return (x, tag)
     app5 = Appeal(name='probe', default_mappings=None)
@@ -4012,9 +4007,9 @@ def test_astra_r02_config_reaches_its_owner():
         return items
     try:
         app5.process([])
-        assert False, 'expected AppealConfigurationError'
-    except appeal.AppealConfigurationError as e:
-        assert 'behind a *args' in str(e), e
+        assert False, 'expected DataError'
+    except appeal.DataError as e:
+        assert 'expected a sequence' in str(e), e
 
 
 def test_no_debris_ships():
@@ -4674,15 +4669,15 @@ def test_entry_points_default_to_sys_argv():
     saved = sys.argv
     try:
         sys.argv = ['ep', 'go', '5']
-        assert app.process(['go', '5']).result == 5
+        assert app.process(['go', '5']) == 5
         try:
             app.main()
             code = 0
         except SystemExit as e:
             code = e.code
-        assert code == 5                    # go's nonzero int IS the code
+        assert code == 0                    # the result is data, not an exit status
         sys.argv = ['ep']                      # a different command line
-        assert app.process(['go', '9']).result == 9   # explicit wins, no sys.argv
+        assert app.process(['go', '9']) == 9   # explicit wins, no sys.argv
     finally:
         sys.argv = saved
 
@@ -4800,7 +4795,7 @@ def test_branch_negative_number_global_operand():
     @app.command()
     def addc(x: int):
         return x
-    assert app.process(['-5', '-6', 'addc', '7']).result == 7
+    assert app.process(['-5', '-6', 'addc', '7']) == 7
 
 
 def test_branch_completion_edges():
@@ -4965,7 +4960,7 @@ def test_branch_first_parse_race_losers():
         results, errors = [], []
         def runner():
             try:
-                results.append(app.process(list(argv)).result)
+                results.append(app.process(list(argv)))
             except Exception as e:      # pragma: no cover
                 errors.append(e)
         threads = [threading.Thread(target=runner) for _ in range(2)]
@@ -5051,7 +5046,7 @@ def test_default_options_policy_proxy():
     @app.command()
     def go(x, *, verbose=False):
         return x
-    assert app.process(['go', 'z']).result == 'z'
+    assert app.process(['go', 'z']) == 'z'
     assert seen['app_name'] == 'demo' and seen.get('refused')
 
 
@@ -5269,8 +5264,8 @@ def test_frontend_reachable_edges_2():
     app3 = appeal.Appeal(name='t', stylesheet=False)
     app3.option('x.flag', '--x-flag')(cmd3)
     app3.command()(cmd3)
-    assert app3.process(['cmd3', '--flag']).result == (None, True)
-    assert app3.process(['cmd3', '--x-flag']).result == (True, False)
+    assert app3.process(['cmd3', '--flag']) == (None, True)
+    assert app3.process(['cmd3', '--x-flag']) == (True, False)
 
 
 def test_backend_more_errors():
@@ -5362,16 +5357,14 @@ def test_backend_more_errors():
         return (p, y)
     assert both2(gp2, ['--pr', 'A']) == ('ok', ([('A', '')], 'y'))
 
-    # a multi-operand group used as an OPTION can't take an attached =value
+    # Trailing reservation includes further opargs after an attached value.
     def point(x: int, y: int):
         return (x, y)
     def _absorb(*rest):
         return rest
     def opt_group(items: _absorb, tail, *, at: point = None):
         return (at, tail)
-    assert both2(opt_group, ['-a=1', 'T']) == \
-        ('usage', "option '-a' takes several values; it must be last in "
-                  "a bundle with its values as separate words")
+    assert both2(opt_group, ['-a1', '2', 'T']) == ('ok', ((1, 2), 'T'))
     # the trailing-reservation scan spans a multi-operand group option
     # (GroupBinding) and a one-operand group option with a default
     # to find the trailing operand past them (tail is reserved from the end)
@@ -5444,7 +5437,7 @@ def test_backend_execute_edges():
                           precommands=[setup_cls]) == ('go', 'X')
     # a precommand returning a nonzero int halts the line
     assert backend.execute({word: go_cls}, ['--stop', word, 'X'],
-                          precommands=[halt_cls]) == 3
+                          precommands=[halt_cls]) == ('go', 'X')
     # no precommands and no argv: nothing to do
     try:
         backend.execute({}, [])
@@ -5486,7 +5479,7 @@ def test_backend_option_value_errors():
     status, msg = both(e, ['--at'])
     assert status == 'usage' and 'requires 2 values' in msg, (status, msg)
     status, msg = both(e, ['--at=1'])
-    assert status == 'usage' and "not '='" in msg, (status, msg)
+    assert status == 'usage' and 'requires 2 values' in msg, (status, msg)
 
 
 def test_init_internal_edges():
@@ -5495,7 +5488,8 @@ def test_init_internal_edges():
     @app.global_command()
     def g(x):
         pass
-    proc = app.process(['z'])
+    proc = appeal.Processor(app)
+    proc(['z'])
     assert all(command is None for command, instance in proc.instances)
     # a command node with no body and no children: no callable
     empty = app.command('empty')
@@ -5568,7 +5562,7 @@ def test_reachable_grind_config_doc_version():
     def g(*, jobs: int = 1):
         return jobs
     try:
-        app.process([]).result
+        app.process([])
         assert False, 'expected AppealDataError'
     except appeal.AppealDataError as e:
         assert 'config:' in str(e)
@@ -5828,10 +5822,12 @@ def test_init_config_layering_edges():
     def build(t):
         pass
     at_cfg.clear(); at_cfg.update({'at': {'x': 5}})
-    proc = app.process(['s', 'build', 't'])
+    proc = appeal.Processor(app)
+    proc(['s', 'build', 't'])
     assert proc.instances[1][1].at == (5, 0)   # y defaulted, no token for it
     at_cfg.clear(); at_cfg.update({'at': {'x': 5, 'y': 9}})
-    proc = app.process(['s', 'build', 't'])
+    proc = appeal.Processor(app)
+    proc(['s', 'build', 't'])
     assert proc.instances[1][1].at == (5, 9)
     # an unknown config key triggers the "where does it live?" search; a table
     # command whose plan fails to BUILD (here two indistinguishable zero-operand
@@ -5872,7 +5868,7 @@ def test_init_config_layering_edges():
     def go(t):
         pass
     try:
-        app2.process(['go', 't']).result
+        app2.process(['go', 't'])
         assert False
     except DataErr as e:
         assert str(e) == 'config: must be non-negative'
@@ -5921,7 +5917,7 @@ def test_presentation_fiddly_reachable():
             app.main([])
         except SystemExit:
             pass
-    assert 'no command specified' in strip_styles(out.getvalue())
+    assert 'Commands' in strip_styles(out.getvalue())
     # parse_help_template: non-whitespace before a {section} resets the
     # section's indent to '' (a complete template, all six sections)
     from appeal.presentation import parse_help_template
@@ -6148,7 +6144,7 @@ def test_astra_r08_tables_are_nodes_and_the_scanner_knows_code():
     @app.precommand()
     def command(x):
         return x
-    app.templates = default_template.replace(
+    app.templates['help'] = default_template.replace(
         '## Arguments\n', '## Arguments\n\nlegend\n: A legend.\n\n')
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -6273,7 +6269,7 @@ def test_commandless_help_takes_no_topic():
         try:
             with contextlib.redirect_stdout(out), \
                     contextlib.redirect_stderr(io.StringIO()):
-                return ('result', app.process(argv).result)
+                return ('result', app.process(argv))
         except SystemExit as e:
             return ('exit', e.code, out.getvalue().splitlines()[0])
     app = Appeal(name='grep')
@@ -6323,14 +6319,14 @@ def test_option_stacks_per_string_annotations():
     app.option('value', '-s', '--str', annotation=str)(test)
     app.option('value', '-b', '--flag', annotation=bool)(test)
     app.command()(test)
-    assert app.process(['test']).result is False
-    assert app.process(['test', '-i', '3']).result == 3
-    assert app.process(['test', '-f', '3.0']).result == 3.0
-    assert app.process(['test', '-s', 'abc']).result == 'abc'
-    assert app.process(['test', '-b']).result is True
-    assert app.process(['test', '--flag']).result is True
-    assert app.process(['test', '--int=4']).result == 4
-    assert app.process(['test', '-i', '3', '-s', 'x']).result == 'x'
+    assert app.process(['test']) is False
+    assert app.process(['test', '-i', '3']) == 3
+    assert app.process(['test', '-f', '3.0']) == 3.0
+    assert app.process(['test', '-s', 'abc']) == 'abc'
+    assert app.process(['test', '-b']) is True
+    assert app.process(['test', '--flag']) is True
+    assert app.process(['test', '--int=4']) == 4
+    assert app.process(['test', '-i', '3', '-s', 'x']) == 'x'
     try:
         app.process(['test', '-i', '3.0'])
         assert False, 'expected AppealUsageError'
@@ -6380,7 +6376,7 @@ def test_precommand_share_defaults():
     app = Appeal(name='a', version='1.0')
     @app.command()
     def go(): return 'went'
-    assert app.process(['go']).result == 'went'
+    assert app.process(['go']) == 'went'
     assert misplaced(app, ['go', '--version']) == \
         "option '--version' can't be used here; it goes before the command"
     assert resolved(app) == [(PRECOMMAND, False, False)]
@@ -6477,7 +6473,7 @@ def test_help_reaches_subcommands_by_word_path():
         assert False, f'expected AppealUsageError for {argv!r}'
     # the shallow page lists the subcommands (git-style)...
     lines = page(['help', 'db'])
-    assert lines[0] == 'usage: tool db [-h|--help] [-u|--url <URL>] [<COMMAND>]', lines
+    assert lines[0] == 'usage: tool db [-h|--help] [-u|--url <URL>] <COMMAND>', lines
     assert any(l.startswith('stop ') for l in lines), lines
     # ...and the path reaches the subcommand's own page
     lines = page(['help', 'db', 'stop'])
@@ -6495,7 +6491,7 @@ def test_help_reaches_subcommands_by_word_path():
         "unknown command 'x' of 'tool db stop'"
     assert refused(['help', 'dbb']) == "unknown command 'dbb' (did you mean 'db'?)"
     # -h takes one word, never a path
-    assert page(['-h', 'db'])[0] == 'usage: tool db [-h|--help] [-u|--url <URL>] [<COMMAND>]'
+    assert page(['-h', 'db'])[0] == 'usage: tool db [-h|--help] [-u|--url <URL>] <COMMAND>'
     assert refused(['-h', 'db stop']) == "unknown command 'db stop'"
     # the API spelling
     out = io.StringIO()
@@ -6607,7 +6603,7 @@ def test_per_command_help_era():
         'usage: tool db stop [-h|--help] [-f|--force]'
     assert seen == [], seen                  # quiet and db never ran
     assert page(tool, ['db', '-h']) == \
-        'usage: tool db [-h|--help] [-u|--url <URL>] [<COMMAND>]'
+        'usage: tool db [-h|--help] [-u|--url <URL>] <COMMAND>'
     assert page(tool, ['bare', '-h']) == 'usage: tool bare [-h|--help]'
     assert refused(tool, ['build', '--help=x']) == \
         "option '--help': 'x' isn't a boolean, expected true/false, yes/no, on/off, or 1/0"
@@ -6621,7 +6617,7 @@ def test_per_command_help_era():
     tool2 = Appeal(name='t2')
     @tool2.command()
     def go(*, h=False): return h
-    assert tool2.process(['go', '-h']).result is True
+    assert tool2.process(['go', '-h']) is True
     assert page(tool2, ['go', '--help']) == 'usage: t2 go [--help] [-h]'
     # default_mappings=None on the command: no help era at all
     tool3 = Appeal(name='t3')
@@ -6700,7 +6696,7 @@ def test_one_word_too_many():
     # where subcommands are expected, a stray word IS an unknown command
     assert error(t, ['db', 'psuh']) == [
         "error: unknown command 'psuh' of 'tool db' (did you mean 'push'?)", '',
-        'usage: tool db [-h|--help] [<COMMAND>]']
+        'usage: tool db [-h|--help] <COMMAND>']
     # a dash token is still an option problem, with the program usage
     assert error(t, ['commit', 'hello', '--nope'])[0] == \
         "error: unknown option '--nope'"
@@ -6774,13 +6770,11 @@ def test_default_command_and_subcommand_handlers():
         @app.command()
         def status(): ran.append('status'); return 0
         return app
-    # the stock default command: the polite refusal, exit 2, after the
-    # head has run (Larry, 2026-09-22: the command is required)
+    # The mapped default shows help and returns 1 after the head has run.
     code, out, err = cli(make(), [])
-    assert code == 2 and out == '', out
-    assert err.startswith('error: no command specified\n\nusage: tool ') and \
-        err.rstrip().endswith("(run 'tool help' for a list of commands)"), err
-    assert ran == [('tool', False)]
+    assert code == 2 and out == '', (code, out)
+    assert 'no command specified' in err and 'Commands' in err
+    assert ran == []
     # @app.default(): a real command, run after the head
     app = make()
     app.default()(lambda: ran.append('menu'))
@@ -6788,8 +6782,8 @@ def test_default_command_and_subcommand_handlers():
     # subcommands are optional by default: db alone just runs db (the
     # stock default for a command is run_nothing)
     app = make()
-    assert cli(app, ['db'])[0] == 0 and ran == [('tool', False), 'db'], ran
-    assert app.command('db')._default is appeal.run_nothing
+    assert cli(app, ['db'])[0] == 2 and ran == [], ran
+    assert app.command('db')._default is None
     assert cli(app, ['db', 'stop'])[0] == 0 and ran[-1] == 'stop'
     # a node's default requires subcommands if it wants to: raise
     app = make()
@@ -6799,8 +6793,7 @@ def test_default_command_and_subcommand_handlers():
     code, out, err = cli(app, ['db'])
     assert code == 2, err
     assert err == ('error: no subcommand specified\n\n'
-                   'usage: tool db [-h|--help] [<COMMAND>]\n'
-                   "(run 'tool help db' for a list of commands)\n"), err
+                   'usage: tool db [-h|--help] [<COMMAND>]\n'), err
     assert ran == [('tool', False), 'db'], ran
     # ...and a command with no subcommands never consults a default
     assert cli(app, ['status'])[0] == 0
@@ -6894,7 +6887,7 @@ def test_default_command_and_subcommand_handlers():
     @app4.command()
     def go4(): pass
     app4.default()(lambda *a, **k: None)
-    assert app4.process([]).result is None
+    assert app4.process([]) is None
     app5 = Appeal(name='t5')
     @app5.command()
     def go5(): pass
@@ -6926,7 +6919,7 @@ def test_default_command_and_subcommand_handlers():
     except AppealConfigurationError as e:
         assert "default 'needy7' takes 1; here it is called with no arguments" in str(e), e
     # the stock nothing is a function whose body is `pass`
-    assert appeal.run_nothing() is None
+    assert not hasattr(appeal, 'run_nothing')
     # a handler's error that already wears usage keeps it
     app6 = Appeal(name='t6')
     @app6.command()
@@ -6934,7 +6927,7 @@ def test_default_command_and_subcommand_handlers():
     app6.default()(lambda: (_ for _ in ()).throw(
         appeal.AppealUsageError('custom', usage=lambda file: 'MINE')))
     code, out, err = cli(app6, [])
-    assert code == 2 and err == 'error: custom\n\nMINE\n', err
+    assert code == 2 and err == 'error: custom\n\nusage: MINE\n', err
 
 
 
@@ -6961,7 +6954,7 @@ def test_verbatim():
     @app.command()
     def ex(*, cmd: verbatim = ''): return cmd
     def got(argv):
-        return app.process(argv).result
+        return app.process(argv)
     # the whole line, options and `--` included, once begun
     assert got(['run', 'a', '-h', '--', '-x', '--verbose']) == \
         ['a', '-h', '--', '-x', '--verbose']
@@ -7022,7 +7015,7 @@ def test_verbatim():
     solo = Appeal(name='solo')
     @solo.global_command()
     def solo_main(first, *args: verbatim): return (first, list(args))
-    assert solo.process(['a', '-b', '--', 'c']).result == ('a', ['-b', '--', 'c'])
+    assert solo.process(['a', '-b', '--', 'c']) == ('a', ['-b', '--', 'c'])
     assert solo.complete(['a'], '-') == []
     assert solo.complete([], '-') == ['--help', '-h']
     # ...and in a program WITH commands: the global command's line, and
@@ -7072,7 +7065,7 @@ def test_exclusive_options_feed_one_parameter():
     def export3(*, format: Json = None): return format
     @app.command()
     def watch(*, c: complex = None): return c
-    got = lambda argv: app.process(argv).result
+    got = lambda argv: app.process(argv)
     assert got(['export']) is None
     assert got(['export', '--json']) == ('json', 0)
     assert got(['export', '--json', '--indent', '2']) == ('json', 2)
@@ -7122,7 +7115,7 @@ def test_path_classes_are_leaves():
         return (path, pure, out, win)
     assert strip_styles(app.command('f').plan.usage()) == \
         't f [-o|--out <OUT>] [-w|--win <WIN>] <PATH> <PURE>'
-    got = app.process(['f', 'a', 'b', '--out', 'x', '--win', 'm']).result
+    got = app.process(['f', 'a', 'b', '--out', 'x', '--win', 'm'])
     assert got == (pathlib.Path('a'), pathlib.PurePath('b'),
                    pathlib.PosixPath('x'), pathlib.PureWindowsPath('m'))
     # a user subclass is introspected like any class: its keyword-only
@@ -7135,7 +7128,7 @@ def test_path_classes_are_leaves():
     def g(p: Tagged): return (str(p), p.tag)
     assert strip_styles(app.command('g').plan.usage()) == \
         't g [-t|--tag <TAG>] [<P>...]'
-    assert app.process(['g', 'a', '--tag', 'x']).result == ('a', 'x')
+    assert app.process(['g', 'a', '--tag', 'x']) == ('a', 'x')
     try:
         app.process(['f', 'a', 'b', 'c'])
         assert False
@@ -7146,7 +7139,7 @@ def test_path_classes_are_leaves():
             "app = appeal.Appeal(name='t')\n"
             "@app.command()\n"
             "def f(x: int): return x\n"
-            "assert app.process(['f', '3']).result == 3\n"
+            "assert app.process(['f', '3']) == 3\n"
             "sys.stdout.write(repr('pathlib' in sys.modules))\n"
             % os.path.dirname(os.path.dirname(os.path.abspath(appeal.__file__))))
     proc = subprocess.run([sys.executable, '-c', code], stdout=subprocess.PIPE,
@@ -7185,7 +7178,7 @@ def test_required_options():
     @app.option('format', '--json', annotation=json_format)
     @app.option('format', '--yaml', annotation=yaml_format)
     def export(*, format): return format
-    got = lambda argv: app.process(argv).result
+    got = lambda argv: app.process(argv)
     def refused(argv):
         ran.clear()
         try:
@@ -7297,6 +7290,7 @@ def test_config_tree():
     def deploy(target, *, region='us'): seen.append(('deploy', target, region))
     @app.command('deploy').command()
     def db(*, port: int = 5432): seen.append(('db', port))
+    app.command('deploy').default()(lambda *words: None)
     @app.command()
     def status(): seen.append('status')
     def run(argv):
@@ -7400,7 +7394,7 @@ def test_literal_and_choice_completion():
     def run(*, mode='fast'): return mode
     @app.command()
     def many(*shades: typing.Literal['light', 'dark']): return shades
-    got = lambda argv: app.process(argv).result
+    got = lambda argv: app.process(argv)
     assert got(['paint', 'red']) == ('red', 1)
     assert got(['paint', 'blue', '--level', '3']) == ('blue', 3)
     assert got(['run', '-m', 'slow']) == 'slow'
@@ -7439,7 +7433,7 @@ def test_async_commands_are_refused():
     async def fetch_async(url): return ('fetched', url)
     @app.command()
     def fetch(url): return asyncio.run(fetch_async(url))     # the wrapper
-    assert app.process(['fetch', 'u']).result == ('fetched', 'u')
+    assert app.process(['fetch', 'u']) == ('fetched', 'u')
     app.command()(fetch_async)
     try:
         app.process(['fetch-async', 'u'])
@@ -7578,9 +7572,9 @@ def test_restriction_hidden_and_deprecated():
     def play(t: tune, *, alt: tune = None): return (t, alt)
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        assert app.process(['play', '3', '--quiet', '--legacy']).result == \
+        assert app.process(['play', '3', '--quiet', '--legacy']) == \
             ((3, True, True), None)
-        assert app.process(['play', '3', '--alt', '4', '--quiet', '--legacy']).result == \
+        assert app.process(['play', '3', '--alt', '4', '--quiet', '--legacy']) == \
             ((3, False, False), (4, True, True))
     # the deprecated inner option warned, once per line, to stderr
     assert err.getvalue() == "warning: option '--legacy' is deprecated\n" * 2, err.getvalue()
@@ -7601,7 +7595,7 @@ def test_restriction_hidden_and_deprecated():
     @db_command.command(restriction='hidden')
     def nuke(): pass
     assert tree.complete(['db'], '') == ['start']
-    assert tree.process(['db', 'nuke']).result is None
+    assert tree.process(['db', 'nuke']) is None
     # vetted
     for bad in (app.command, app.option):
         try:
@@ -7842,7 +7836,7 @@ def test_default_long_option_is_lowercased():
         return (Update, Dry_Run, verbose, Verbose_Mode)
     assert strip_styles(app.command('sync').plan.usage()) == \
         't sync [-U|--update] [-D|--dry-run] [-v|--verbose] [-V|--verbose-mode]'
-    assert app.process(['sync', '-U', '--dry-run', '-V']).result == (True, True, False, True)
+    assert app.process(['sync', '-U', '--dry-run', '-V']) == (True, True, False, True)
     try:
         app.process(['sync', '--Update'])
         assert False
@@ -7852,13 +7846,70 @@ def test_default_long_option_is_lowercased():
     @app.option('Update', '--Update')
     def exact(*, Update=False): return Update
     assert strip_styles(app.command('exact').plan.usage()) == 't exact [--Update]'
-    assert app.process(['exact', '--Update']).result is True
+    assert app.process(['exact', '--Update']) is True
     # the long-only and short-only policies agree
     from appeal import default_long_option, default_short_option
     app2 = Appeal(name='t2', default_options=default_long_option)
     @app2.command()
     def go(*, Dry_Run=False): pass
     assert strip_styles(app2.command('go').plan.usage()) == 't2 go [--dry-run]'
+
+
+def test_only_explicit_defaults_make_commands_optional():
+    app = Appeal(name='tool')
+    @app.command()
+    def go():
+        return 7
+    try:
+        app.process([])
+    except UsageError as error:
+        assert str(error) == 'no command specified'
+    else:
+        assert False, 'a named command is required'
+    @app.default()
+    def fallback():
+        return 9
+    assert app.process([]) == 9
+    assert app.run([]) == 0
+    assert app._default_valid
+    assert not hasattr(app, 'map_default')
+    assert not hasattr(app, 'default_help')
+
+
+def test_default_requires_named_commands():
+    empty = Appeal(name='empty')
+    @empty.default()
+    def fallback():
+        pass
+    try:
+        empty.process([])
+    except AppealConfigurationError as error:
+        assert 'requires named commands' in str(error), error
+    else:
+        assert False, 'a default alone does not define a commandless program'
+    for mappings in (None, appeal.default_global_mappings):
+        for nested in (False, True):
+            app = Appeal(name='tool', default_mappings=mappings)
+            @app.precommand()
+            def body():
+                return 0
+            node = app
+            if nested:
+                node = app.command('group')
+                node(body)
+            @node.default()
+            def fallback(*words):
+                raise AssertionError('invalid default must never execute')
+            for attempt in range(2):
+                try:
+                    app.process(['group'] if nested else [])
+                except AppealConfigurationError as error:
+                    assert 'requires named commands' in str(error), error
+                else:
+                    assert False, 'default without named commands must be refused'
+            # Registration order is unrestricted until definitions are used.
+            node.command('go')(body)
+            assert app.process(['group', 'go'] if nested else ['go']) == 0
 
 
 def test_map_methods():
@@ -7909,7 +7960,7 @@ def test_map_methods():
         return 'mine'
     @app5.command()
     def go5(): pass
-    assert app5.process(['version']).result == 'mine'
+    assert app5.process(['version']) == 'mine'
     # no version string: no version mappings; no commands: no help
     # command, but the option rides for a global-only program
     app6 = Appeal(name='t6')
@@ -7954,7 +8005,7 @@ def test_default_long_and_short_option():
         return (Dry_Run, verbose, x)
     assert strip_styles(app.command('sync').plan.usage()) == \
         't sync [--dry-run] [-v|--verbose] [-x]'
-    assert app.process(['sync', '--dry-run', '-v', '-x']).result == (True, True, True)
+    assert app.process(['sync', '--dry-run', '-v', '-x']) == (True, True, True)
     # the same strings as the stock policy, in the stock order
     stock = Appeal(name='s')
     @stock.command()
@@ -7978,7 +8029,7 @@ def test_subcommands_heading_and_hanging_indent():
         parse('## Subcommands')
     assert _reword_heading('\n## Cmds\n', 'Commands', 'Subcommands') == '\n## Cmds\n'
     app = Appeal(name='t', stylesheet=False, doc='The program.')
-    app.templates = ('usage: {usage}\n\n{summary}\n\n{doc}\n\n'
+    app.templates['help'] = ('usage: {usage}\n\n{summary}\n\n{doc}\n\n'
                      'Arguments\n---------\n{arguments}\n\nOptions\n-------\n{options}\n\n'
                      'Commands\n--------\n{commands}\n\n'
                      'Topics\n------\n{topics}\n')
@@ -8020,7 +8071,7 @@ db    Database things.
 help  Print usage documentation on a specific subject.
 """
     assert page('db') == """\
-usage: t db [-h|--help] [-u|--url <URL>] [<COMMAND>]
+usage: t db [-h|--help] [-u|--url <URL>] <COMMAND>
 
 Database things.
 
@@ -8075,7 +8126,7 @@ def test_config_locates_before_converting():
         app = app_for(config)
         @app.precommand()
         def main(g: group = None): return g
-        assert app.process([]).result == (1, 2), config
+        assert app.process([]) == (1, 2), config
     # D01: the nested value converts once (a user converter is called
     # on the mapping's value as it is)
     calls = []
@@ -8085,35 +8136,35 @@ def test_config_locates_before_converting():
     app = app_for({'g': {'count': 3}})
     @app.precommand()
     def main2(g: group2 = None): return g
-    assert app.process([]).result == 3 and calls == [3], calls
+    assert app.process([]) == 3 and calls == [3], calls
     # D02: argv wins without touching the config value
     app = app_for({'count': 'not-an-integer'})
     @app.precommand()
     def main3(*, count: int = 0): return count
-    assert app.process(['--count', '4']).result == 4
+    assert app.process(['--count', '4']) == 4
     calls.clear()
     app = app_for({'count': 3})
     @app.precommand()
     def main4(*, count: number = 0): return count
-    assert app.process(['--count', '4']).result == 4 and calls == ['4'], calls
+    assert app.process(['--count', '4']) == 4 and calls == ['4'], calls
     # D03: the config alias satisfies a required option
     app = app_for({'token_value': 'secret'})
     @app.precommand()
     @app.option('token', '--token', config='token_value')
     def main5(*, token): return token
-    assert app.process([]).result == 'secret'
+    assert app.process([]) == 'secret'
     # D03: an entered nested owner's required option, from its section
     def group3(label, *, token): return (label, token)
     app = app_for({'g': {'token': 'secret'}})
     @app.precommand()
     def main6(g: group3): return g
-    assert app.process(['label']).result == ('label', 'secret')
+    assert app.process(['label']) == ('label', 'secret')
     # a required bool is a VALUE option (Larry, 2026-09-11), so config
     # False is a value, not an absence: it satisfies the option
     app = app_for({'flag': False})
     @app.precommand()
     def main7(*, flag: bool): return flag
-    assert app.process([]).result is False
+    assert app.process([]) is False
     # an unbuilt owner two levels down: the sections nest to it; a bad
     # value in it fails with config: provenance and the dotted path
     def inner(*, a: int = 0, b: int = 0): return (a, b)
@@ -8121,7 +8172,7 @@ def test_config_locates_before_converting():
     app = app_for({'o': {'deep': {'a': 1, 'b': 2}, 'c': 3}})
     @app.precommand()
     def main8(o: outer = None): return o
-    assert app.process([]).result == ((1, 2), 3)
+    assert app.process([]) == ((1, 2), 3)
     app = app_for({'o': {'deep': {'a': 'x', 'b': 2}}})
     @app.precommand()
     def main9(o: outer = None): return o
@@ -8186,7 +8237,7 @@ def test_command_paths_come_from_the_tree():
     app2 = Appeal(name='probe', doc='', stylesheet=False)
     @app2.command('two words')
     def go2(): return 'ok'
-    assert app2.process(['two words']).result == 'ok'
+    assert app2.process(['two words']) == 'ok'
     with contextlib.redirect_stdout(io.StringIO()):
         try:
             app2.process(['two words', '--help'])
@@ -8246,11 +8297,11 @@ def test_deprecation_is_judged_by_the_binding_that_ran():
     def main(a: first, b: second): return (a, b)
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        assert app.process(['1', '2', '--flag']).result == (('1', False), ('2', True))
+        assert app.process(['1', '2', '--flag']) == (('1', False), ('2', True))
     assert err.getvalue() == '', err.getvalue()
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        assert app.process(['--flag', '1', '2']).result == (('1', True), ('2', False))
+        assert app.process(['--flag', '1', '2']) == (('1', True), ('2', False))
     assert err.getvalue() == "warning: option '--flag' is deprecated\n", err.getvalue()
     app2 = Appeal(name='probe', doc='', default_mappings=None, stylesheet=False)
     @app2.precommand(share=True)
@@ -8260,7 +8311,7 @@ def test_deprecation_is_judged_by_the_binding_that_ran():
     def go(): return 'ok'
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        assert app2.process(['go', '--flag']).result == 'ok'
+        assert app2.process(['go', '--flag']) == 'ok'
     assert err.getvalue() == "warning: option '--flag' is deprecated\n", err.getvalue()
 
 
@@ -8274,7 +8325,7 @@ def test_hidden_options_are_recognized_by_completion():
     @app.option('secret', '--secret', restriction='hidden')
     def go(color: appeal.validate('red', 'blue'), *, secret='', loud=False):
         return (color, secret)
-    assert app.process(['go', '--secret', 'value', 'red']).result == ('red', 'value')
+    assert app.process(['go', '--secret', 'value', 'red']) == ('red', 'value')
     assert app.complete(['go'], '--') == ['--loud']
     assert app.complete(['go', '--secret', 'value'], '') == ['blue', 'red']
     assert app.complete(['go', '--secret', 'value', '--loud'], '') == ['blue', 'red']
@@ -8293,10 +8344,10 @@ def test_boolean_literal_reads_its_own_spellings():
     @app.command()
     def either(value: typing.Literal[True, False]): return value
     assert app.complete(['go'], '') == ['False']
-    assert app.process(['go', 'False']).result is False
-    assert app.process(['go', 'false']).result is False
-    assert app.process(['either', 'True']).result is True
-    assert app.process(['either', 'FALSE']).result is False
+    assert app.process(['go', 'False']) is False
+    assert app.process(['go', 'false']) is False
+    assert app.process(['either', 'True']) is True
+    assert app.process(['either', 'FALSE']) is False
     for argv, needle in ((['either', 'garbage'], "'garbage' expected true/false, yes/no, on/off, or 1/0"),
                          (['go', 'True'], "must be one of False")):
         try:
@@ -8352,7 +8403,7 @@ def test_the_boolean_language():
     def flag(*, quiet=False): return quiet
     @app.command()
     def need(*, force: bool): return force
-    got = lambda argv: app.process(argv).result
+    got = lambda argv: app.process(argv)
     assert got(['pos', 'false']) is False and got(['pos', 'On']) is True
     assert got(['flag', '--quiet=off']) is False and got(['flag', '--quiet=1']) is True
     assert got(['flag', '--quiet']) is True

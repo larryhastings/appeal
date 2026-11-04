@@ -107,7 +107,7 @@ for them.
   even on a bool parameter.  The value when the option is absent is
   always the *parameter's* own default (v1 never passed ungiven
   kwargs).  Stacked decorators accumulate strings.  Option strings
-  are validated v1-style: `-X` (one alphanumeric) or `--xxx`
+  are validated as `-X` (one ASCII letter or digit) or `--xxx`
   (two-plus characters).  Naming a parameter that isn't
   keyword-only-with-default is a configuration error.  **Each
   @app.option call is its own declaration** (v1: `--north` and
@@ -131,26 +131,30 @@ for them.
   several parameters consumes several operands per use, each shown
   by its own parameter name (`--where x y`; v1, probed).
   Parameters with defaults make those operands *optional*--the
-  `make -j` shape--and consumption is **unconditionally greedy** to
-  the converter's maximum: a pending operand takes the next token
-  whatever it looks like (v1, probed: `-j 5` is jobs=5, `-j -5`
-  works for free, `-j -v` is a loud conversion error--never
-  reinterpreted as the flag--and a pending operand even eats `--`).
-  "Optional" only means running out of line is legal.  The count
-  grabbed must still be one the converter accepts; otherwise the
-  valid-counts English, naming the option (v1: "grabs whenever one
-  exists, then may fail").  The same rule covers `Option`/
-  `MultiOption` subclasses whose `option()` has defaulted
-  parameters (v1, probed).  Attachment: the long `--name=value` form
-  works whenever the option takes exactly one operand.  For short
+  `make -j` shape. Required opargs consume the next token literally,
+  including `--`. Optional opargs obey ordinary option recognition,
+  including the usual negative-number rule. An option ends collection;
+  it does not pause it. An active `--` ends optional collection and
+  disables option recognition normally. Thus `-j -v` leaves an optional
+  jobs value omitted and processes `-v`. These rules also apply to
+  `Option`/`MultiOption.option()` (Larry, 2026-10-20).
+  Attachment: `--name=value` and `-nvalue` supply the first oparg
+  literally, even if optional and dash-prefixed. Further opargs follow
+  the same rules as after a separate first value. For short
   options `=` is *not* a separator (getopt-pure, ruled 2026-08-27):
   the concatenated form `-jvalue` binds the rest of the token as the
-  oparg--required or optional, unlike v1--and `-j=value` binds the
-  literal oparg `=value` (think `-DNAME=1`).  An option that can take
-  several operands stands last in its bundle, unattached.
-* `--name=value` and `--name value` are equivalent for single-operand
-  options.
+  oparg--required or optional--and `-j=value` binds the
+  literal oparg `=value` (think `-DNAME=1`). Multi-oparg options also
+  allow attachment; it does not end oparg collection.
 * Single-dash bundling: `-abc` means `-a -b -c` when all are flags.
+* Numeric ambiguity (Larry, November 2026): a token beginning with a dash
+  followed by a digit or dot is first tried as a complete short-option parse.
+  If that fails but Python's `float()` accepts the entire token, it is an
+  argument, passed unchanged to its converter. Underscores and overflow are
+  accepted; no finiteness check is applied. Thus `-1e9999` qualifies, but
+  `-inf`, `-Infinity`, and `-nan` do not enter the numeric fallback. Punctuation
+  alone does not qualify a token. A lone `-` is always data. Required and
+  attached opargs, and arguments after `--`, bypass this classification.
 * `--` ends option recognition **for the rest of this parse only**--it
   is parser state, never program state (v1 leaked it; the plan tree has
   nowhere to put it).
@@ -230,10 +234,8 @@ All v1 semantics, empirically probed and kept:
   command with no name.  Its options and operands come **before**
   the command word (its operands fill first; the next operand is the
   command).  It is called before the command runs, even when nothing
-  of its was given.  A **nonzero
-  int return halts dispatch** and becomes the program's result
-  (v1's early-exit-code contract, uniform across every command on
-  the line since cycling).
+  of its was given. Return values are data, not termination requests;
+  explicitly raise `SystemExit` to stop execution.
 * A precommand **with no subcommands owns the whole line**--
   that's how you spell a program without subcommands.  Full
   grammar, options anywhere.
@@ -257,43 +259,24 @@ All v1 semantics, empirically probed and kept:
   scopes**: a global option after the command word is unknown
   there (matches v1), and same-named options in different commands
   never collide.
-* A program that takes commands, given none, runs its **default
-  command** after the head eras: `@app.default()`.  A default is
-  called with the command words that reach its node, splatted (Larry,
-  2026-09-18): none at the root, `'db'` under db, `'db', 'splunk'`
-  under db's splunk--one `def show(*words): app.help(*words)` serves
-  every node; a handler whose positionals can't take exactly its
-  node's words is refused at decoration (a method's at build, where
-  its owner is known); never a string.  The stock one is the polite
-  refusal, `error: no command specified` with the usage trailer, exit
-  2 (Larry, 2026-09-22, reversing 2026-09-09's orientation page): the
-  command is required.  `@app.default(valid=)` says whether a line
-  stopping at the node is a valid way to run the program: True (the
-  default when you decorate) brackets the placeholder, `[<COMMAND>]`;
-  False keeps `<COMMAND>` required, and a required operand promotes
-  every optional operand before it--the head's, as one linear run.
-  The stock root handler is valid=False, a set's stock nothing
-  valid=True.  It runs where a command would, so the
-  precommands have already run.  A program with no commands at all
-  never consults it.  A line that stops at a command with subcommands
-  runs that command's **default** after its body: `@db_command.default()`
-  on the node (`db_command = app.command('db')`), stock nothing--
-  subcommands are never required (Larry; the program-wide
-  `default_subcommand=` knob and `no_subcommand` were mine, removed
-  2026-09-18: a local decision has no program-wide setting).  A node given
-  subcommands or a default but never a body of its own is refused
-  when the program runs: Appeal never synthesizes the parent.
-* **Which usage an error wears** (Larry's rule, 2026-09-09): an error
-  outside any command's era--in the head, at command position, from
-  the root's default handler--wears *global usage*: the program's usage
-  line and, when the program has commands, one line pointing at the
-  list of them (Larry, 2026-09-18, after hg--the list itself could
-  scroll the error off the screen): `(run 'tool help' for a list of
-  commands)`, naming the `help` command, else `--help`, else `-h`,
-  else nothing.  An unknown subcommand wears its set's usage and
-  pointer (`tool help db`).  An error inside a command's era, in any
-  pass, or from that command's default handler, wears that command's
-  usage.
+* Command selection is required whenever a node has named commands and no
+  explicit `@node.default()`. This includes subcommands. Required command
+  selection promotes preceding optional operands; usage shows `<COMMAND>`.
+  An explicit default makes selection optional, with `[<COMMAND>]`, and adds
+  no promotion solely for command selection. There is no `valid` parameter.
+  Default handlers receive the command-path words, splatted. They run after
+  preceding handlers, inside the application wrapper.
+* A commandless program has no implicit default. Defining a default without
+  named commands is a ConfigurationError. No default is registered by the
+  help mappings. Missing commands raise a structural usage error (status 2),
+  rendered by `templates['default']`, with local usage and child commands.
+  Unknown command names do not select the default.
+* **Which usage an error wears:** an error in the root's precommands or
+  at root command selection uses global usage. An unknown subcommand uses
+  its parent's usage. An error inside a command or its default handler uses
+  that command's usage. Templates determine presentation: `usage` includes
+  the error and local usage; `default` additionally includes child commands.
+  This supersedes the earlier automatic help-pointer trailer.
 * Standalone: one script embeds every command's parser, the global
   command's, and the dispatcher; converters shared between commands
   are rendered once.
@@ -678,22 +661,29 @@ argument or command word it is--with **zero user code**: leaves are
 recorded as text with their converters, folds as occurrences,
 zero-argument converters as deferred calls.  A dead end (a word where
 a command should be but isn't one, an option nobody owns) ends the
-parcel: it's noted, not raised yet.  *Scan:* the eras marked
+parcel. *Scan:* the eras marked
 `immediate` (Appeal's own `-h`/`--help`/`--version` precommand) that
 parceled cleanly execute now--they outrank whatever is wrong later on
-the line--then the noted problem is raised.  *Execute:* commands run
+the line. If preparation failed and no immediate handler exits or raises,
+preparation starts afresh and any error propagates; the first error is not
+saved. Immediate handlers run only once. *Execute:* commands run
 left to right, each converting its records in token order and then
 calling its callable (user code runs at the command's own position,
 so a later command's converter may depend on an earlier command's
 effects).  A *conversion* failure is therefore pass 3: commands to its
-left have already run, like `make` stopping mid-build.  A nonzero int
-return halts dispatch and becomes the result (v1's early-exit
-contract, uniform across every command on the line).
-`app.process(args)` parses and runs, returning the `Processor` for
-that run (there is no separate public parse-only call).  The Processor's `instances` list
-is the execution log, one `(command, instance)` pair per command
-run, in order (a precommand logs `(None, ...)`; instances
-arrive with class-based commands).
+left have already run. Return values are data; only an exception or explicit
+`SystemExit` stops execution. `process(args)` returns the last executed handler's
+result. `Processor(app)` remains available for its `result` and `instances` log.
+`run(args)` uses `process`, returns 0 on success, renders input errors with
+status 2 and CommandError with its selected status, and leaves unexpected
+exceptions and ConfigurationError to Python. `main` exits with that status.
+The constructor's `wrapper` surrounds each handler's whole recursive conversion
+call; `default_wrapper(callable)` simply returns `callable()`.
+
+Diagnostic Markdown templates live in the application-wide `templates` dict:
+`help`, `default`, `usage`, `error`. They receive unlabeled data, not text to
+reparse as Markdown. The help template retains its established field vocabulary.
+The other templates use `error`, `usage`, and block field `commands`.
 
 **Cycling** (`repeat`): when a command's arguments are satisfied--
 all of them, optional included, greed being greedy--the next
@@ -853,8 +843,8 @@ is a stated rule.
   shared into it.
 * `immediate=True`: the era **executes first**, once the whole line
   has parceled--before the line is judged, and before any waiting era
-  runs, wherever it sits (a command's help era is one).  A nonzero
-  int from an immediate era halts the line.
+  runs, wherever it sits (a command's help era is one). It must explicitly
+  raise `SystemExit` to halt; returning an integer does not halt.
 
 Internally an era's share is one of FORWARDS, BACKWARDS, True (both),
 False (neither), or PRECOMMAND (both, but only among the precommand
@@ -899,16 +889,15 @@ the command's `share` says so (`@app.command(share=True)`,
 `subcommand(..., share=True)`), so a parent's options reach its
 subcommands.
 
-**Scanning an era**, token by token (the rule, in Larry's words): if
-an oparg is owed--optional opargs included--the token is it,
-unconditionally (`foo -h --version` asks for help on `--version`).
-`--` is remembered and discarded: no later token **in this era** is
-an option.  A later era starts fresh--click's rule (Larry,
-2026-09-08, reversing docopt's line-wide rule of the day before: with
-a required global argument that starts with a dash, `tool -- -x stash
--v` must still let `stash` take its `-v`)--unless the era shares
-forwards, in which case the `--` state relays into the next era along
-with the era's options.  **The first `--` is the marker; every `--`
+**Scanning an era**, token by token: required opargs take the next token
+literally, including `--`. Optional opargs stop at an option or an active
+`--`, using the same classification as positional arguments. Attached
+values are always literal. (Larry, 2026-10-20; supersedes the earlier
+unconditionally greedy optional-oparg rule.)
+`--` is remembered and discarded: no later token in the current command
+is an option. It persists across that command's precommand eras, but resets
+at every named command or subcommand, regardless of option sharing. Command
+words still dispatch after `--`. **The first `--` is the marker; every `--`
 after it is an ordinary token** (Larry, 2026-09-18): inside an era it
 is an operand (`echo -- -- hello --` prints `-- hello --`), and where
 a command word goes it is a word nobody has, the unknown command
@@ -952,7 +941,13 @@ name (at the root, whichever head era owns it--two owning it is a
 command's section, nesting all the way down; and a **mapping under
 the name of a positional parameter whose converter is a group** is
 that group's section, holding the group's own parameters (and its
-groups' sections, recursively).  A group's option is never
+groups' sections, recursively). Exception: a positional chain in which each
+converter has exactly one non-repeating parameter and no options shares the
+outer key directly with its leaf. `count: wrapped`, where `wrapped(inner: int)`,
+reads `{'count': 12}`; it does not require or interpret an `inner` sub-section.
+Every converter in that chain still runs. An explicit flattened declaration,
+options, or multiple parameters prevents this scalar-chain treatment.
+A group's option is never
 addressed from outside its section: `{'first': 1}` for `main(g:
 group)` with `group(*, first=0)` is refused, naming the section
 (`'first' is an option of 'g'; put it in the 'g' section`); a
@@ -1094,14 +1089,25 @@ errors that 1.0 accepts are the two documented supersets below.
   satisfied" shape--a required argument after the absorber--is
   satisfiable under completable distribution: the automaton
   reserves suffix minimums (the superset pattern again).
-  A trailing operand (a required leaf after an absorbing group)
+  A trailing operand (a bounded named parameter after an absorbing group)
   follows the **uniform end-reservation rule**: it reserves from the
   end of the command's stream wherever it sits in the tree; counts
   sum tree-wide, tokens fill in traversal order (= stream order: an
-  inner converter's trailing consumes before its outer's).  Still
-  refused by name: windowed groups on `*args` inside a converter.
+  inner converter's trailing consumes before its outer's). Optional named
+  suffix operands fill before repetition too: for `copy(presource, src:
+  sources, destination, mode='normal')`, `A B C` fills presource=A,
+  src=(), destination=B, mode=C; `A B C D` fills presource=A, src=(B,),
+  destination=C, mode=D. With only `A B`, mode keeps its default.
+  Optional multiword converters follow the same rule: a pair after repetition
+  gets both operands when two exist, but one operand starts the pair and raises
+  for its missing second operand. It is not reassigned to repetition.
+  Repeated multi-parameter converters also work inside positional converters.
+  Their options belong to the next element, or the last element when trailing.
+  Sub-options require their parent option on that same element; neither an
+  earlier element nor a later parent declaration can supply it.
 * **Option operands went v1-greedy** (July 2026, un-deferred from
-  the streaming-driver exile): optional opargs consume
+  the streaming-driver exile; historical, superseded by Larry's
+  2026-10-20 rule above): optional opargs consumed
   unconditionally to the converter's maximum.  Before this fix v2
   silently never consumed them--`make -j 5` parsed differently
   than v1, violating this section's superset claim--and v2's short

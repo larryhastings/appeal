@@ -112,15 +112,20 @@ def _slot_schema(slot, docs):
     return entry
 
 
-def _operand_counts(minimum, maximum, valid_counts, unbounded_from):
+def _operand_counts(analysis):
     """
     The exact valid counts.  An unbounded plan lists the valid
-    counts below 'unbounded_from', from which every count is valid.
+    counts below 'unbounded_from' when every later count is valid. A tail
+    with gaps instead carries argument_counts and var_positional_argument_counts.
     """
+    minimum, maximum, valid_counts, unbounded_from = analysis.summary()
     counts = {'minimum': minimum, 'maximum': maximum,
               'valid': sorted(valid_counts)}
     if unbounded_from is not None:
         counts['unbounded_from'] = unbounded_from
+    elif analysis.var_positional_argument_counts:
+        counts['argument_counts'] = sorted(analysis.argument_counts)
+        counts['var_positional_argument_counts'] = sorted(analysis.var_positional_argument_counts)
     return counts
 
 
@@ -137,8 +142,7 @@ def _plan_schema(plan):
         'operands': [_slot_schema(s, docs) for s in plan.slots],
         'options': [_option_schema(o, docs) for o in plan.options
                     if o.restriction != 'hidden'],
-        'operand_counts': _operand_counts(plan.minimum, plan.maximum,
-                                          plan.valid_counts, plan.unbounded_from),
+        'operand_counts': _operand_counts(plan.operand_counts),
     }
     if plan.flattened:
         entry['flattened'] = True
@@ -170,7 +174,7 @@ def describe_head(node):
     head['usage'] = strip_styles(' '.join(node._head_usage_units()))
     head['operands'] = [o for part in parts for o in part['operands']]
     head['options'] = [o for part in parts for o in part['options']]
-    head['operand_counts'] = _operand_counts(*frontend.analyze_head_counts(plans))
+    head['operand_counts'] = _operand_counts(frontend.analyze_head_counts(plans))
     return head
 
 

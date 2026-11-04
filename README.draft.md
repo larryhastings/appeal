@@ -126,7 +126,7 @@ compiles once into a small internal plan, and a streaming scanner runs
 that plan. It's dramatically faster and the semantics are finally nailed
 down (there's a whole section at the end for the fussy rules). Also new:
 Markdown help, the `stylesheet=` coloring model, the MCP server,
-`process()` returning an inspectable `Processor`, config layering
+`process()` returning application data, config layering
 (`Appeal(config=...)`, one dict shaped like your command tree), and eager validation of your
 whole command tree at startup. See the *Changelog* at the end for the
 full list.
@@ -233,10 +233,10 @@ Appeal also gave you help for free. Run `python3 script.py help hello` (or
 usage: hello name
 ```
 
-**Return an int and it's your exit code**--zero success, nonzero failure,
-C-style. Return anything else (or nothing) and that's success, exit 0.
-Bools aren't ints here: `return True` means "it worked", so it succeeds.
-To fail with a message, raise `appeal.CommandError(message, exit_code)`.
+**Return values are data, not exit codes.** Successful commands exit 0,
+even when they return a nonzero integer. To choose a process status explicitly,
+raise `SystemExit(code)`. To fail with a diagnostic, raise
+`appeal.CommandError(message, exit_code)`.
 
 **And bad input never reaches your function.** Miss an argument, pass an
 unknown option, hand `--count` something that isn't an integer--Appeal
@@ -419,6 +419,18 @@ def wc(infile: appeal.file('r') = '-'):
 
 ## Accept "one or more" (or "zero or more") arguments
 
+Each repeated converter must finish consuming its own arguments. If `trio(a,
+b, c)` annotates `*items`, accepted operand counts are 0, 3, 6, 9, and so on.
+Nineteen or twenty operands is an error, not a partially filled final triple.
+
+Argument-count analysis preserves these gaps. In schema output, a gapped
+unbounded count set has `argument_counts` (the finite beginning) and
+`var_positional_argument_counts` (repeating offsets). Triples use `[0]` and
+`[3]`. For a repeated converter accepting one or three operands, they are
+`[0]` and `[1, 3]`: accepted counts are 0, 1, 3, 4, 6, 7, 9, 10, ... .
+Offsets are added to each successive maximum, not to every accepted count.
+`unbounded_from` is used only when every count from that threshold is valid.
+
 Use `*args`. It greedily consumes the remaining arguments:
 
 ```Python
@@ -448,6 +460,65 @@ def cp(src: sources, dest):
 `cp a b c /backup` fills `src=('a','b','c')` and `dest='/backup'`.
 Appeal reserves the last argument for `dest` before handing the rest to
 the `sources` group.
+
+Optional named parameters after that group also fill before `*args`. For
+`copy(presource, src: sources, destination, mode='normal')`, the allocation is:
+
+| Operands | `presource` | `src` | `destination` | `mode` |
+|---|---|---|---|---|
+| `A` | `A` | `()` | missing: error | `normal` |
+| `A B` | `A` | `()` | `B` | `normal` |
+| `A B C` | `A` | `()` | `B` | `C` |
+| `A B C D` | `A` | `('B',)` | `C` | `D` |
+
+Fill the prefix from the left, reserve the available named suffix from the
+right, and give repetition what remains between them. Within a partially
+filled suffix, named parameters fill in declaration order. Configured values
+are fallbacks: they do not remove those parameters' command-line positions.
+
+A trailing converter can consume several operands. For example:
+
+```Python
+def pair(left, right):
+    return left, right
+
+@app.command()
+def copy(src: sources, destination: pair = None):
+    return src, destination
+```
+
+| Operands | `src` | `destination` |
+|---|---|---|
+| none | `()` | `None` |
+| `A` | — | error: missing `right` |
+| `A B` | `()` | `('A', 'B')` |
+| `A B C` | `('A',)` | `('B', 'C')` |
+
+An optional converter is omitted when it receives no operands. Once started,
+it must have its required operands. Appeal does not move an incomplete pair
+back into `src` to find a call that succeeds.
+
+Options on repeated converters belong to the next instance, or to the last
+instance if no further operand follows:
+
+```Python
+def word(text, *, bold=False):
+    return text, bold
+
+@app.command()
+def words(*items: word):
+    return items
+```
+
+`words --bold a b c` makes `a` bold; `words a --bold b c` makes `b`
+bold. Both `words a b --bold c` and `words a b c --bold` make `c` bold.
+
+Nested options obey the same ownership rule. If a word's `--conn host`
+introduces `--timeout`, that timeout must belong to a connection already
+specified on that same word. `--conn host a --timeout 7` may update `a`'s
+connection because it is trailing. Add `b` afterward, however, and the timeout
+belongs to `b`, which has no connection: that is an error. A later `--conn`
+does not retroactively make an earlier `--timeout` valid.
 
 
 ## Turn several words into one value
@@ -732,6 +803,26 @@ colors at all. It's Appeal's own layer--no Rich, no plugins.
 
 ## Tab completion
 
+Command suggestions respect required subcommands. Until one is selected,
+completion offers that command's children, not commands from its ancestors.
+An explicit default makes subcommand selection optional; ancestor commands
+can then be offered when their command set allows repetition.
+
+Option suggestions obey instance ownership. For a repeated word whose
+`--conn` introduces `--timeout`, completion offers `--timeout` only after a
+connection has been specified for that word (including the trailing-option
+case). It does not borrow a connection from an earlier word. This check uses
+the parser's structural scan and does not call your converters. Invalid input
+does not raise during completion; automatic help options may still be offered.
+
+When repeated arguments precede named parameters, value completion follows the
+same allocation rules as parsing. For example, in `copy(src: sources,
+destination, mode='normal')`, the word at the cursor might become a source,
+destination, or mode depending on what you type afterward. Completion combines
+the applicable converters' suggestions, without calling the converters
+themselves. It does not move past an incomplete repeated instance to offer
+suggestions for a later parameter.
+
 Appeal generates a shell completion script for bash, zsh, or fish:
 
 ```
@@ -779,8 +870,17 @@ app.main()
 
 The dict is shaped like your command tree: a scalar names a parameter
 (positional or option), and a mapping under a command word is that command's
-section, subcommands nesting inside. A nested positional converter takes a
-mapping under its parameter name. A key that doesn't belong at its level
+section, subcommands nesting inside. A nested positional converter with options
+or multiple parameters takes a mapping under its parameter name. A chain of
+single-parameter converters with no options instead receives one value at the
+outer parameter's key. For `wrapped(inner: int)` used as `count: wrapped`, write
+`{'command': {'count': 12}}`, not
+`{'command': {'count': {'inner': 12}}}`. Every wrapper still runs; only the
+redundant configuration levels disappear. If `wrapped` also declares a `scale`
+option, its section is meaningful: use
+`{'command': {'count': {'inner': 12, 'scale': 3}}}`.
+
+A key that doesn't belong at its level
 is an error, by name--unless
 you pass `Appeal(config=settings, strict=False)`, which takes the keys that
 are and ignores the rest (kind to an existing rc file that also holds non-CLI
@@ -796,8 +896,36 @@ shifts the meaning of argv positions. Missing required parameters still fail.
 Config may also address positional-only parameters by name; Appeal delivers
 them positionally. An unresolved gap before a supplied positional-only value
 is an error, not an invitation to insert defaults. Omitted defaults stay
-omitted from the Python call. Config does not address positional `*args`
-windows; repeatable *options* remain supported.
+omitted from the Python call.
+
+Config supplies `*args` as a sequence under that parameter's name. Its elements
+come first; argv adds elements after filling the named positional parameters.
+For `command(a, b, c, *args)`, config
+`{'a': '1', 'b': '2', 'c': '3', 'args': ['4', '5', '6']}` and argv `x y`
+produce `command('x', 'y', '3', '4', '5', '6')`. Adding `z w` produces
+`command('x', 'y', 'z', '4', '5', '6', 'w')`. Config neither advances argv's
+positional cursor nor competes with argv operands reserved for trailing named
+parameters. Ordinary argv operands cannot clear the configured sequence.
+
+For recursive converters in `*args`, each configured element describes one
+instance, for example `{'items': [{'name': 'one', 'token': 'secret'}]}`.
+Each instance is converted independently by the normal mapping reader; a
+configured instance's options do not supply options required by a new argv
+instance. Configured data is not mutated. Repeatable *options* remain supported.
+
+An explicit option replaces its configured occurrence **whole**. It does not
+inherit omitted arguments, sub-options, or repeated elements from that
+occurrence. For `connection(host='localhost', *, timeout=0)` used as the
+`--conn` converter, config `{'conn': {'host': 'configured'}}` supplies the
+configured connection when `--conn` is absent. But `--conn --timeout 5` builds
+a fresh connection with `host='localhost'` and `timeout=5`. The configured
+subtree is discarded without conversion. If the new occurrence has required
+inputs, it must supply them; config for the old occurrence cannot satisfy them.
+
+Config also does not activate CLI sub-options. `--timeout 5` without `--conn`
+is invalid even when config supplies a connection. Completion follows the same
+rule. These option-occurrence rules do not change named positional fallback
+or appending to `*args` within a call that remains in use.
 
 An explicit empty nested mapping is still supplied input: `{'client': {}}`
 opens the `client` converter with no explicit arguments. Required child
@@ -838,20 +966,80 @@ Write the parameter logic once; it validates identically whether the input
 is a terminal string, a config dict, or a row of a spreadsheet.
 
 
-## The Processor: one run, inspected
+## Results, wrappers, and error templates
 
-`app.process(argv)` returns a **Processor**--the object representing that
-run, in the spirit of `subprocess.Popen`. It's not reusable; it *records*.
+`app.process(argv)` returns the last executed precommand, command, or explicit
+default's result (or `None` if nothing ran). It prints no diagnostics and
+propagates exceptions. Every successful return is data, including integers and
+booleans; it never stops later commands.
+
+`app.run(argv)` calls `process()` and returns status 0 on success. Usage/input
+errors print to stderr and return 2. `CommandError(message, exit_code=1)` prints
+a diagnostic and returns that status. Configuration errors and unexpected
+exceptions propagate for normal Python tracebacks. `SystemExit(42)` deliberately
+ends execution with status 42 and no diagnostic; `SystemExit(None)` means 0.
+`main(args=None)` calls `run()` and exits; only `main()` defaults to sys.argv.
+
+`Appeal(wrapper=default_wrapper)` supplies execution policy. The default is:
 
 ```Python
-proc = app.process(['deploy', 'prod'])
-proc.result      # your command's return value
-proc.instances   # the (command, instance) log, in the order they ran
+def default_wrapper(callable):
+    return callable()
 ```
 
-`app.main()` is the shortcut for scripts: it runs, handles errors politely,
-and exits with the code. `app.process()` is the one you call when you want
-the value back instead of an exit.
+The wrapper surrounds each precommand, command, and explicit default, including
+its entire recursive conversion call. Nested converters do not get separate
+wrappers. Option construction may still happen during structural scanning.
+A custom wrapper can catch application exceptions, translate them to
+`CommandError` or `UsageError`, transform results, or explicitly exit.
+
+With named commands and no explicit default, command selection is required.
+Preceding optional operands are promoted and usage shows `<COMMAND>`.
+Defining `@app.default()` makes it optional and usage shows `[<COMMAND>]`.
+These rules apply to subcommands too. A commandless program has no implicit
+default; declaring a default without named commands is a ConfigurationError.
+There is no `valid` parameter, automatic help default, `map_default()`, or
+`default_help()`.
+
+Change presentation after construction through `app.templates`, a mutable dict
+shared by this application's command nodes, independent of other applications:
+
+```Python
+app.templates['default'] = (
+    'error: {error}\n\n'
+    'usage: {usage}\n\n'
+    '# Commands:\n'
+    '{commands}\n'
+)
+```
+
+The keys are `help` (the help layout), `default` (missing command),
+`usage` (UsageError and input errors), and `error` (CommandError).
+Templates are Markdown. Labels and headings belong to the template; `error`,
+`usage`, and `commands` provide the data. `commands` is a block placeholder
+on its own line. Only referenced fields are produced. Empty templates print
+nothing without changing the failure status. Unknown fields are configuration
+errors. Missing-subcommand diagnostics describe that node, not the root.
+
+Markdown is parsed before fields are inserted. Usage strings and command names
+are not reparsed as Markdown. Appeal exceptions retain their existing explicit
+Markdown-message API, inserted as structured content. A custom DataError
+`usage(file)` callback supplies the `usage` field; omit presentation labels
+from that returned value, since the template owns them.
+
+## The Processor: one run, inspected
+
+For the execution log, construct a Processor explicitly:
+
+```Python
+proc = appeal.Processor(app)
+proc(['deploy', 'prod'])
+proc.result      # the last executed handler's result
+proc.instances   # (command, instance) entries in execution order
+```
+
+Calling a Processor returns the same result as `app.process(argv)`; the explicit
+object additionally retains the log. Use a new Processor for each run.
 
 
 ## MCP: your commands as AI tools
@@ -1024,17 +1212,39 @@ solves for you.
 ## How a `-`-then-digit token is read
 
 Is `-3` the option `-3`, or the number negative three? Appeal decides with a
-three-step rule, applied to any token that's a dash followed by a digit:
+three-step rule, applied to any token that's a dash followed by a digit or dot:
 
 1. If it parses completely as short options (each character a registered
    short option, optionally ending in an attached oparg), it's options.
-2. Otherwise, if `float()` accepts it, it's an argument (a negative number).
+2. Otherwise, if Python's `float()` accepts the entire token, it's an argument.
 3. Otherwise, raise the error step 1 would have raised (unknown option).
 
 So `-3` is the option only if you actually registered a `-3`; otherwise it's
 the number. `-2.5` with no such options is an argument; `-xv` is options; a
-mapped `-2 -4 -3` bundle works only if all three are registered. (Appeal
-doesn't support `-inf`/`-nan` as arguments--they don't start with a digit.)
+mapped `-2 -4 -3` bundle works only if all three are registered.
+
+Short options are ASCII letters and digits only: `A-Z`, `a-z`, `0-9`.
+Punctuation cannot be a short option. Thus `-.5`, `-1_000`, and `-3.14e-2`
+are numeric arguments, unless a mapped option takes the remaining text as
+an attached oparg. `-1e3` can be three flags if `-1`, `-e`, and `-3` are mapped.
+The original token is passed **unchanged** to the converter. Underscores are
+accepted wherever `float()` accepts them, but classification does not remove
+them or convert the argument's value. The converter determines the type and
+validates its range. In particular, `-1e9999` qualifies even though `float()`
+overflows to negative infinity: a `Decimal` converter can represent that number
+as a finite value. Appeal does not apply a finiteness check during classification.
+
+The spellings `-inf`, `-Infinity`, and `-nan` do not qualify for this exception:
+they begin with a letter after the dash, not a digit or dot. Nonnumeric tokens
+such as `-oops!` and malformed numeric spellings such as `-1e+` likewise do not
+become arguments merely because they contain punctuation. Unless they parse
+as mapped options (possibly with an attached oparg), they raise option errors.
+
+A lone `-` is always data. Required opargs, attached opargs, and arguments
+after `--` bypass this heuristic entirely; their converters decide whether
+the literal text is acceptable. Optional opargs use ordinary classification:
+an option or active `--` ends their collection, while a numeric argument or
+lone `-` fills the next optional slot.
 
 ## Short-option bundling
 
@@ -1231,12 +1441,11 @@ compiles only when first invoked.
 ## Streaming dispatch
 
 Appeal scans the command line's structure first, then executes the prepared
-calls. Immediate actions such as help run before a saved structural error is
-reported; ordinary commands run only if that structural scan succeeded.
+calls. Immediate actions such as help run before structural preparation is retried; ordinary commands run only if that structural scan succeeded.
 Ordinary calls execute left to right, converting their inputs as they run.
 A *conversion* error in a later command therefore does not undo an earlier
-command's work. A nonzero integer result, excluding booleans, halts the remaining
-calls (it's an exit code).
+command's work. Return values do not halt later calls; explicitly raise
+`SystemExit` to terminate execution.
 
 ## Command-line parsing rules (POSIX-like, with extensions)
 
@@ -1257,7 +1466,8 @@ argparse.
   separator. Appeal does not guess whether a leading equals sign was intended
   as part of the value.
 * `--` **ends option processing**: everything after it is a positional
-  argument, even if it starts with a dash.
+  argument, even if it starts with a dash. Exception: when a required oparg
+  is being filled, `--` is its literal value, not a delimiter.
 
 **The extensions and deliberate departures:**
 
@@ -1265,12 +1475,18 @@ argparse.
   positional arguments--not "all options, then all arguments." `sync -v a b`
   and `sync a b -v` and `sync a -v b` are the same. (An option only *maps*
   where its converter is in scope--see *Eras and regions*.)
-* **The long `--opt=value` form is only for options that take exactly one
-  value.** A multi-operand option (`--where X Y`) refuses the attached form;
-  give its values space-separated. `=` with nothing after it (`--name=`) is
+* **Attachment supplies the first oparg, including for multi-oparg options.**
+  `--where=X Y`, `-wX Y`, and `-w X Y` supply the same two values.
+  `=` with nothing after it (`--name=`) is
   the empty string. `=` is a *long*-option separator only: on the short
   spelling `-o=value` binds the literal oparg `=value` (getopt-style, like
   `-DNAME=1`); use `-ovalue` or `-o value` to attach a bare value.
+* **Required opargs ignore dashes; optional opargs obey them.** Required
+  values consume even `--` and known option spellings. An option ends optional
+  collection, and `--` ends it and disables option processing normally.
+  Optional opargs follow the usual negative-number rule. An attached first
+  value is always literal; subsequent opargs follow their respective rules.
+  Collection never resumes after an intervening option.
 * **Flags take an explicit boolean with `=`, long spelling only**:
   `--verbose=false` turns off what a config file turned on--exactly `true`
   or `false`, nothing else.
@@ -1338,6 +1554,9 @@ child `Appeal` (or the function) so you can nest.
   invocation, before command dispatch: for program-wide options and bare
   options like `--help`/`--version`.
 * `@app.default()` — the command run when the line names none.
+  The node must have named commands; otherwise registering a default is a
+  configuration error, checked when definitions are finalized. A commandless
+  program runs its ordinary handler without installing or running a default.
 * `@app.subcommand(parent, name=None, *, repeat=False)` — register under a
   command-word path (`'db'`, `'db migrate'`); `command()` is
   `subcommand(None)`. The returned decorator is a reusable tear-off.
@@ -1356,21 +1575,15 @@ child `Appeal` (or the function) so you can nest.
 
 ### Running
 
-* `app.main(args=None)` — for scripts. Reads `sys.argv[1:]` (or `args`),
-  runs, prints errors politely, and calls `sys.exit()` with the command's
-  return code. Does not return.
-* `app.process(args=None)` → `Processor` — runs and returns the `Processor`
-  for that run (below) instead of exiting. (Config isn't passed here--bind
-  it to the app with `Appeal(config=...)`.)
-* `app.repl(*, prompt=None, banner=None)` — an interactive prompt that runs
-  commands line by line.
+* `app.process(args)` returns the last executed handler's result and propagates
+  exceptions; it does not print diagnostics.
+* `app.run(args)` returns an exit status and renders expected diagnostics.
+  Success is always 0, irrespective of the returned data.
+* `app.main(args=None)` exits with `run()`'s status, defaulting to sys.argv[1:].
+* `app.repl(*, prompt=None, banner=None)` runs commands interactively.
+* `Processor(app)` is the explicit per-run execution-log object. Call it with
+  args, then inspect `.result` and `.instances`.
 
-`Processor` — the object `process()` returns; one run, not reusable.
-
-* `.result` — the command's return value.
-* `.instances` — the `[(command, instance), ...]` execution log, in order.
-* `proc(args)` — a Processor is itself callable; `process()` is the shortcut
-  that builds one, calls it, and returns it.
 
 ### AI, schema, and completion
 
@@ -1588,23 +1801,18 @@ Appeal 1.0 is a rewrite and does not promise full compatibility with 0.6.4.
 This section collects migration changes; it will be updated as the API review
 settles the remaining decisions.
 
-* **`process()` returns a `Processor` now, not the value.** If you called
-  `result = app.process(argv)` for the return value, it's now
-  `result = app.process(argv).result`. `main()` still runs and exits.
-  `process()` requires an explicit argument sequence; use `process([])` for
-  no arguments. `main()` remains the entry point that defaults to `sys.argv[1:]`.
+* **`process()` returns application data.** It requires an explicit argv
+  sequence. For an execution log, use `Processor(app)` explicitly. The earlier
+  v1 prototype returned a Processor; that unshipped API has been removed.
 * **`process()` and `main()` no longer accept `kwargs`.** In 0.6.4 this
   argument was accepted and stored internally, but ordinary command-line
   parsing did not read it: it neither supplied missing arguments nor overrode
   defaults. Remove that argument from existing calls. For actual config
   overlay in 1.0, use `Appeal(config=...)`; to call a converter from a mapping,
   use `read_mapping()`, which was already functional in 0.6.4.
-* **Only nonzero integer results stop subsequent calls; booleans do not.**
-  In 0.6.4, any truthy return value stopped execution of the remaining calls.
-  In 1.0, returning `True`, a nonempty string, or a nonempty dict does not
-  stop execution. Returning `1` still does; `0` does not. If your precommand
-  or command used a truthy non-integer result to stop execution, return an
-  appropriate nonzero integer exit code instead.
+* **No return value stops subsequent calls or sets the exit status.**
+  Return values, including integers, are data. Raise `SystemExit(code)` to
+  deliberately terminate, or `CommandError` to report an application failure.
 * **Usage errors go to stderr and exit with status 2.** In 0.6.4, `main()`
   printed the error and help to stdout and called `sys.exit(-1)`. In 1.0,
   it sends the diagnostic and usage to stderr by default (configurable with
@@ -1750,7 +1958,7 @@ a settled semantics. Signatures now compile once to a small plan that a
 streaming scanner runs--several times faster than 0.6, with all the corner
 cases finally decided (they're in *The fussy bits*, above). Help is rendered
 as Markdown, coloring moved to the `stylesheet=` model, `process()` returns
-an inspectable `Processor`, your whole command tree is validated at startup,
+application data, your whole command tree is validated at startup,
 and the same signatures now feed an MCP server, a JSON schema, tab
 completion, and a REPL. The full itemized list:
 
@@ -1818,8 +2026,7 @@ completion, and a REPL. The full itemized list:
 
 **API**
 
-* `process()` returns an inspectable **`Processor`** (`.result`,
-  `.instances`), in the spirit of `subprocess.Popen`; it's callable, one run,
+* `process()` returns application data; explicit **`Processor`** objects retain logs, in the spirit of `subprocess.Popen`; it's callable, one run,
   not reusable.
 * `Appeal(...)` gained `stylesheet=`, `errors=`, `margin=`, and `lazy=`;
   0.6's `positional_argument_usage_format=` knob became the stylesheet's
